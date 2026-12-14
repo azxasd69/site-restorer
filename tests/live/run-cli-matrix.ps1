@@ -337,20 +337,33 @@ if ($onlyList.Count -eq 0 -or ($onlyList -contains "load")) {
     if (Test-Path $raceDir) { Remove-Item -Recurse -Force $raceDir -ErrorAction SilentlyContinue }
     New-Item -ItemType Directory -Force -Path $raceDir | Out-Null
     $procs = @()
+    $stderr = @()
+    $stdout = @()
     for ($i = 0; $i -lt 2; $i++) {
         $psiR = New-Object System.Diagnostics.ProcessStartInfo
         $psiR.FileName = $exePath
         $psiR.Arguments = "`"--cli`" `"--site`" `"example.com`" `"--out`" `"$raceDir`""
+        $psiR.Arguments += " --lang en"
         $psiR.UseShellExecute = $false
         $psiR.RedirectStandardOutput = $true
         $psiR.RedirectStandardError = $true
-        $procs += [System.Diagnostics.Process]::Start($psiR)
+        $proc = [System.Diagnostics.Process]::Start($psiR)
+        $procs += $proc
+        $stderr += $proc.StandardError.ReadToEndAsync()
+        $stdout += $proc.StandardOutput.ReadToEndAsync()
     }
-    Start-Sleep -Seconds 2
-    foreach ($pp in $procs) { $pp.WaitForExit(600 * 1000) | Out-Null }
+    foreach ($pp in $procs) {
+        if (-not $pp.WaitForExit(600 * 1000)) {
+            $pp.Kill()
+            $pp.WaitForExit()
+        }
+    }
     $codes = $procs | ForEach-Object { $_.ExitCode }
+    $messages = @($stderr | ForEach-Object { $_.GetAwaiter().GetResult() }) +
+        @($stdout | ForEach-Object { $_.GetAwaiter().GetResult() })
     $raceReport = Test-Path (Join-Path $raceDir "report.html")
-    $okRace = ($raceReport -and -not ($codes -contains -999))
+    $okRace = $raceReport -and (@($codes | Where-Object { $_ -eq 0 }).Count -eq 1) -and
+        [bool]($messages -match "could not lock the output folder")
     [void]$results.Add([pscustomobject]@{
         Case = "load-two-processes"; Group = "load"; Code = ($codes -join ",")
         Verdict = $(if ($okRace) { "OK" } else { "FAIL" })

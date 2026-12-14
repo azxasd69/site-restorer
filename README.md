@@ -25,7 +25,7 @@
 
 ## Скачать
 
-Актуальная версия — **[v3.6.6](https://github.com/azxasd69/site-restorer/releases/latest)** (15.11.2026). Постоянные ссылки `releases/latest/download/<имя>` всегда ведут на последний выпуск; полная матрица и требования к платформам описаны в [BUILD.md](BUILD.md) и [docs/PLATFORMS.md](docs/PLATFORMS.md).
+Актуальная версия — **[v3.6.7](https://github.com/azxasd69/site-restorer/releases/latest)** (15.12.2026). Постоянные ссылки `releases/latest/download/<имя>` всегда ведут на последний выпуск; полная матрица и требования к платформам описаны в [BUILD.md](BUILD.md) и [docs/PLATFORMS.md](docs/PLATFORMS.md).
 
 | Файл | Платформа | Размер | Назначение |
 |---|---|---|---|
@@ -231,7 +231,7 @@ cargo audit && cargo deny check && cargo machete && typos
 
 **Site Restorer** rebuilds a website from the Internet Archive (Wayback Machine). Written in **Rust** (`egui` desktop UI + CLI + built-in HTTP copy server in a single portable binary, MIT-licensed).
 
-### Key capabilities (v3.6.6)
+### Key capabilities (v3.6.7)
 
 - **Archive inventory:** queries Wayback CDX API (`showNumPages`, parallel `2`-thread paging when `numpages > 1` with `503`/`429` backoff and `504 domain → prefix` fallback), normalises URLs and deduplicates collisions by newest snapshot.
 - **Optimised multithreaded download:** persistent `keep-alive` connection pool (`64` total / `32` per host), short non-200 body draining, `AIMD` (`2s` window) driven by `429`/overload/latency signals without false drops on small files, streaming byte counters, `.part` atomic writes with automatic cleanup, and resumable runs.

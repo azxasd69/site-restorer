@@ -9,6 +9,7 @@ use regex::Regex;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
+use std::hash::{DefaultHasher, Hasher};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -607,6 +608,19 @@ impl TypeCounts {
     }
 }
 
+#[derive(Clone)]
+struct Capture {
+    stamp: String,
+    mode: String,
+    file_id: String,
+}
+
+#[derive(Clone)]
+struct DedupSource {
+    path: String,
+    stamp: String,
+}
+
 /// Состояние, разделяемое воркерами.
 struct Shared {
     agent: ureq::Agent,
@@ -626,6 +640,7 @@ struct Shared {
     /// Сколько запросов к архиву сделано за прогон (Д-97): видно в RESULT и отчёте.
     archive_requests: AtomicUsize,
     mirror: PathBuf,
+    staging: PathBuf,
     gate: Gate,
     cancel: Arc<AtomicBool>,
     counters: Counters,
@@ -642,7 +657,7 @@ struct Shared {
     /// Карта «отпечаток содержимого → путь канонического файла» (ФТ-145).
     /// Живёт в пределах прогона: по ней адрес с уже скачанным содержимым
     /// получает жёсткую ссылку вместо второго запроса.
-    dedup: Mutex<HashMap<String, (String, String)>>,
+    dedup: Mutex<HashMap<(String, &'static str), DedupSource>>,
     /// Обратная сторона: путь копии → канонический путь (поле `same_as`).
     shared_paths: Mutex<HashMap<String, String>>,
     /// Режим выбора снимка (ФТ-126): нужен воркерам.
@@ -656,7 +671,8 @@ struct Shared {
     /// Адреса без пригодного снимка: url -> когда проверяли (ФТ-135).
     no_snapshot: Mutex<HashMap<String, u64>>,
     /// Дата снимка каждого файла зеркала: путь относительно зеркала -> отпечаток.
-    snapshots: Mutex<HashMap<String, String>>,
+    snapshots: Mutex<HashMap<String, Capture>>,
+    checked_captures: Mutex<HashSet<String>>,
     /// Минимальный интервал между запросами (наносекунды), 0 — без ограничения.
     rate_nanos: AtomicU64,
     rate_next: Mutex<Instant>,
@@ -1037,14 +1053,14 @@ impl Shared {
         fs::metadata(long_path(&from))
             .ok()
             .filter(|m| m.len() > 0)?;
-        if let Some(parent) = to.parent() {
-            let _ = fs::create_dir_all(long_path(parent));
-        }
-        // Занятое имя мешает и ссылке, и переименованию: убираем старый файл.
-        let _ = fs::remove_file(long_path(&to));
-        if fs::hard_link(long_path(&from), long_path(&to)).is_err()
-            && fs::copy(long_path(&from), long_path(&to)).is_err()
-        {
+        fs::create_dir_all(long_path(to.parent()?)).ok()?;
+        let tmp = self.stage_path(&to).ok()?;
+        let _ = fs::remove_file(long_path(&tmp));
+        let result = fs::hard_link(long_path(&from), long_path(&tmp))
+            .or_else(|_| fs::copy(long_path(&from), long_path(&tmp)).map(|_| ()))
+            .and_then(|_| fs::rename(long_path(&tmp), long_path(&to)));
+        if result.is_err() {
+            let _ = fs::remove_file(long_path(&tmp));
             return None;
         }
         let size = fs::metadata(long_path(&to)).ok()?.len() as usize;
@@ -1067,6 +1083,8 @@ impl Shared {
         if self.cancel.load(Ordering::Relaxed) {
             return;
         }
+        let mode = self.snapshot.lock().unwrap().clone();
+        let target = mode.target(&item.ts);
         let full = self.mirror.join(&item.path);
         if let Ok(meta) = fs::metadata(long_path(&full))
             && meta.len() > 0
@@ -1082,8 +1100,6 @@ impl Shared {
                 self.types.lock().unwrap().slot(item.kind)[0] += 1;
                 return;
             }
-            // Снимок устарел: файл удаляем, иначе цепочка сочтёт его готовым.
-            let _ = fs::remove_file(long_path(&full));
         }
 
         // Уже скачанное содержимое: второй запрос не нужен (ФТ-145, ФТ-146).
@@ -1091,40 +1107,32 @@ impl Shared {
         // Ссылка ставится только при совпадении отпечатка И снимка: отпечаток
         // относится к записи индекса, а скачивается конкретный снимок (ФТ-145).
         if !item.digest.is_empty()
-            && let Some((canon, canon_ts)) = self
+            && target == item.ts
+            && let Some(canon) = self
                 .dedup
                 .lock()
                 .ok()
-                .and_then(|m| m.get(&item.digest).cloned())
-            && canon_ts == item.ts
-            && let Some(size) = self.link_shared(item, &canon)
+                .and_then(|m| m.get(&(item.digest.clone(), item.kind)).cloned())
+            && canon.stamp == item.ts
+            && self.link_shared(item, &canon.path).is_some()
         {
             self.counters.done.fetch_add(1, Ordering::Relaxed);
             self.counters.ok.fetch_add(1, Ordering::Relaxed);
             self.counters.shared.fetch_add(1, Ordering::Relaxed);
             self.types.lock().unwrap().slot(item.kind)[0] += 1;
-            if let Ok(mut map) = self.snapshots.lock() {
-                map.insert(item.path.clone(), item.ts.clone());
-            }
+            self.remember_capture(item, item.ts.clone(), &mode);
             if console_verbose() {
                 self.log(crate::tr::pick(
-                    format!("shared:{} — {}", canon, item.path),
-                    format!("shared:{} — {}", canon, item.path),
+                    format!("shared:{} — {}", canon.path, item.path),
+                    format!("shared:{} — {}", canon.path, item.path),
                 ));
             }
-            let _ = size;
             return;
         }
 
-        let mode = self
-            .snapshot
-            .lock()
-            .map(|m| m.clone())
-            .unwrap_or(SnapshotMode::Newest);
         let stub = self.stub_bytes.load(Ordering::Relaxed);
         let depth = self.fallback_depth.load(Ordering::Relaxed);
 
-        let target = mode.target(&item.ts);
         let mut result = self.attempt(item, &target, stub);
         let mut used_stamp = target.clone();
         let mut fell_back = false;
@@ -1173,23 +1181,26 @@ impl Shared {
                         ));
                     }
                 }
-                let stamp = memento.unwrap_or(used_stamp);
-                if let Ok(mut map) = self.snapshots.lock() {
-                    map.insert(item.path.clone(), stamp);
-                }
-                // Отпечаток запоминаем только для реально скачанного файла:
-                // по нему следующие адреса возьмут ссылку.
+                // Отпечаток CDX относится к точному снимку, а не к ответу
+                // с другой датой или к ответу без подтверждённой даты.
                 if !item.digest.is_empty()
+                    && memento.as_deref() == Some(item.ts.as_str())
                     && let Ok(mut map) = self.dedup.lock()
                 {
-                    map.entry(item.digest.clone())
-                        .or_insert_with(|| (item.path.clone(), item.ts.clone()));
+                    map.entry((item.digest.clone(), item.kind))
+                        .or_insert_with(|| DedupSource {
+                            path: item.path.clone(),
+                            stamp: item.ts.clone(),
+                        });
                 }
+                self.remember_capture(item, memento.unwrap_or(used_stamp), &mode);
             }
             Attempt::Absent => {
                 self.counters.missing.fetch_add(1, Ordering::Relaxed);
                 self.counters.no_snapshot.fetch_add(1, Ordering::Relaxed);
-                self.note_no_snapshot(item);
+                if !long_path(&full).is_file() {
+                    self.note_no_snapshot(item);
+                }
                 self.log(crate::tr::pick(
                     format!("snapshot:none — {}", item.path),
                     format!("snapshot:none — {}", item.path),
@@ -1198,7 +1209,9 @@ impl Shared {
             Attempt::Unusable => {
                 self.counters.missing.fetch_add(1, Ordering::Relaxed);
                 self.counters.no_snapshot.fetch_add(1, Ordering::Relaxed);
-                self.note_no_snapshot(item);
+                if !long_path(&full).is_file() {
+                    self.note_no_snapshot(item);
+                }
                 self.log(crate::tr::pick(
                     format!("snapshot:unusable — {}", item.path),
                     format!("snapshot:unusable — {}", item.path),
@@ -1279,8 +1292,17 @@ impl Shared {
                 match self.save_body(head, body, &self.mirror.join(&item.path)) {
                     Ok(saved) => {
                         return match self.commit(item, &saved, stub) {
-                            Some(done) => done,
-                            None => Attempt::Unusable,
+                            Ok(Some(done)) => done,
+                            Ok(None) => Attempt::Unusable,
+                            Err(err) => {
+                                let _ = fs::remove_file(long_path(&saved.tmp));
+                                let reason = explain_io_error(&err);
+                                self.log(crate::tr::pick(
+                                    format!("запись: {reason}"),
+                                    format!("write: {reason}"),
+                                ));
+                                Attempt::Failed
+                            }
                         };
                     }
                     Err(SaveErr::Cancelled) => return Attempt::Failed,
@@ -1341,7 +1363,9 @@ impl Shared {
         if let Some(parent) = dest.parent() {
             let _ = fs::create_dir_all(long_path(parent));
         }
-        let tmp = tmp_path(dest);
+        let tmp = self
+            .stage_path(dest)
+            .map_err(|e| SaveErr::Io(explain_io_error(&e)))?;
         let mut file =
             fs::File::create(long_path(&tmp)).map_err(|e| SaveErr::Io(explain_io_error(&e)))?;
         let mut reader = body.into_reader();
@@ -1395,7 +1419,7 @@ impl Shared {
 
     /// Проверяет пригодность скачанного и ставит файл на место.
     /// `None` — содержимое непригодно, временный файл удаляется.
-    fn commit(&self, item: &Item, saved: &Saved, stub: usize) -> Option<Attempt> {
+    fn commit(&self, item: &Item, saved: &Saved, stub: usize) -> std::io::Result<Option<Attempt>> {
         let mut unpacked_head: Option<Vec<u8>> = None;
         let mut actual_len = saved.len;
         // П-1 / Д-138: архив нередко отдаёт валидный gzip без `Content-Encoding`.
@@ -1407,12 +1431,11 @@ impl Shared {
         {
             match gunzip_bytes_limited(&raw, 64 * 1024 * 1024) {
                 Some(plain) => {
-                    if fs::write(long_path(&saved.tmp), &plain).is_ok() {
-                        actual_len = plain.len() as u64;
-                        let take = plain.len().min(HEAD_BYTES);
-                        unpacked_head = Some(plain[..take].to_vec());
-                        self.counters.gunzipped.fetch_add(1, Ordering::Relaxed);
-                    }
+                    fs::write(long_path(&saved.tmp), &plain)?;
+                    actual_len = plain.len() as u64;
+                    let take = plain.len().min(HEAD_BYTES);
+                    unpacked_head = Some(plain[..take].to_vec());
+                    self.counters.gunzipped.fetch_add(1, Ordering::Relaxed);
                 }
                 None => {
                     self.counters.gunzip_failed.fetch_add(1, Ordering::Relaxed);
@@ -1435,34 +1458,17 @@ impl Shared {
         {
             self.counters.mismatched.fetch_add(1, Ordering::Relaxed);
             let _ = fs::remove_file(long_path(&saved.tmp));
-            return None;
+            return Ok(None);
         }
         // «Пустая страница» проверяется по полному размеру, остальное — по голове.
         let small_page = html && (actual_len < stub.max(20) as u64 || !looks_like_markup(head));
         let usable = actual_len > 0 && !is_error_page(head) && !small_page;
         if !usable {
             let _ = fs::remove_file(long_path(&saved.tmp));
-            return None;
+            return Ok(None);
         }
         let full = self.mirror.join(&item.path);
-        if fs::rename(long_path(&saved.tmp), long_path(&full)).is_err() {
-            // Windows заменяет файл при переименовании (`MoveFileEx` с
-            // `MOVEFILE_REPLACE_EXISTING`), и отказ означает не «файл уже есть», а
-            // занятый файл: его держит антивирус, индексатор или сама программа
-            // (Д-103 — прежний комментарий объяснял это неверно). Поэтому пробуем
-            // ещё раз после удаления, а копирование оставлено страховкой для чужих
-            // файловых систем.
-            let _ = fs::remove_file(long_path(&full));
-            if fs::rename(long_path(&saved.tmp), long_path(&full)).is_err() {
-                let _ = fs::copy(long_path(&saved.tmp), long_path(&full));
-                let _ = fs::remove_file(long_path(&saved.tmp));
-            }
-        }
-        // Файл мог не пережить переименование: успех считаем только по факту.
-        let _size = fs::metadata(long_path(&full))
-            .ok()
-            .filter(|m| m.len() > 0)?
-            .len();
+        fs::rename(long_path(&saved.tmp), long_path(&full))?;
         if html && crate::encoding::looks_binary(head) {
             self.note_foreign();
             if console_verbose() && self.foreign_logged.fetch_add(1, Ordering::Relaxed) < 3 {
@@ -1478,12 +1484,38 @@ impl Shared {
                 .unwrap()
                 .insert(item.path.clone(), ct.clone());
         }
-        Some(Attempt::Saved {
+        Ok(Some(Attempt::Saved {
             memento: saved.head.memento.clone(),
-        })
+        }))
     }
 
     /// Последние снимки адреса по индексу, от свежего к старому (для добора).
+    fn stage_path(&self, dest: &Path) -> std::io::Result<PathBuf> {
+        let rel = dest
+            .strip_prefix(&self.mirror)
+            .unwrap_or_else(|_| dest.file_name().map(Path::new).unwrap_or(Path::new("file")));
+        let path = tmp_path(&self.staging.join(rel));
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(long_path(parent))?;
+        }
+        Ok(path)
+    }
+
+    fn remember_capture(&self, item: &Item, stamp: String, mode: &SnapshotMode) {
+        self.snapshots.lock().unwrap().insert(
+            item.path.clone(),
+            Capture {
+                stamp,
+                mode: mode.tag(),
+                file_id: capture_file_id(&self.mirror.join(&item.path)).unwrap_or_default(),
+            },
+        );
+        self.checked_captures
+            .lock()
+            .unwrap()
+            .insert(item.path.clone());
+    }
+
     fn recent_stamps(&self, item: &Item, depth: usize) -> Vec<String> {
         let _slot = GateSlot::acquire(&self.gate);
         let query = format!(
@@ -1599,20 +1631,66 @@ fn drain_short(body: ureq::Body) {
     }
 }
 
-/// Свернуть одну строку CDX в карту «адрес → самый поздний снимок» (2.4).
-///
-/// Строка: `[отпечаток, исходный адрес, тип, код, длина]`. Если адрес уже есть,
-/// остаётся снимок с большим отпечатком. `from_window = false` означает добор из
-/// полной истории: тогда страницы не трогаются — они уже взяты из окна (ФТ-128).
-/// Совпадает ли содержимое файла с записанным в журнале (ФТ-146).
-///
-/// Если отпечатка нет ни там, ни там (архив не отдал `digest`), считаем, что
-/// содержимое то же: иначе на каждом прогоне пересобиралась бы вся копия.
-fn prev_digest_ok(prev: Option<&JournalEntry>, current: &str) -> bool {
-    match prev {
-        Some(entry) => entry.digest == current,
-        None => false,
+/// Отпечаток байтов зеркала, включая обновления без надёжной записи CDX.
+fn mirror_digest(path: &Path) -> std::io::Result<String> {
+    let mut file = fs::File::open(long_path(path))?;
+    let mut buffer = [0; 64 * 1024];
+    let mut digest = DefaultHasher::new();
+    loop {
+        let n = file.read(&mut buffer)?;
+        if n == 0 {
+            return Ok(format!("{:016x}", digest.finish()));
+        }
+        digest.write(&buffer[..n]);
     }
+}
+
+/// Связать запись о снимке с опубликованным файлом, даже после аварийного выхода.
+fn capture_file_id(path: &Path) -> Option<String> {
+    let meta = fs::metadata(long_path(path)).ok()?;
+    if !meta.is_file() || meta.len() == 0 {
+        return None;
+    }
+    let time = meta
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?;
+    Some(format!("{}:{}", meta.len(), time.as_nanos()))
+}
+
+/// Разобрать кандидатов srcset, сохранив запятые внутри URL и дескрипторов.
+fn srcset_candidates(mut rest: &str) -> impl Iterator<Item = (&str, &str)> {
+    let space = |ch| matches!(ch, ' ' | '\t' | '\r' | '\n' | '\x0c');
+    std::iter::from_fn(move || {
+        rest = rest.trim_start_matches(|ch| ch == ',' || space(ch));
+        if rest.is_empty() {
+            return None;
+        }
+        let end_url = rest.find(space).unwrap_or(rest.len());
+        let (token, tail) = rest.split_at(end_url);
+        let url = token.trim_end_matches(',');
+        if url.len() != token.len() {
+            rest = tail;
+            return Some((url, ""));
+        }
+        let mut depth = 0usize;
+        let mut end = tail.len();
+        for (index, ch) in tail.char_indices() {
+            match ch {
+                '(' => depth += 1,
+                ')' => depth = depth.saturating_sub(1),
+                ',' if depth == 0 => {
+                    end = index;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let (description, tail) = tail.split_at(end);
+        rest = tail;
+        Some((url, description.trim_matches(space)))
+    })
 }
 
 fn fold_row(
@@ -1698,6 +1776,29 @@ fn clean_temp_dir(root: &Path) -> usize {
         }
     }
     removed
+}
+
+/// Удерживать единственного писателя, пока обновляются зеркало и журнал.
+fn lock_output(out: &Path) -> std::io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.share_mode(0);
+    }
+    let path = out.join("data");
+    fs::create_dir_all(long_path(&path))?;
+    let file = options.open(long_path(&path.join("output.lock")))?;
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        // SAFETY: дескриптор остаётся открытым, пока существует File.
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    Ok(file)
 }
 
 fn tmp_path(full: &Path) -> PathBuf {
@@ -1926,6 +2027,7 @@ impl Engine {
                 archive_back: AtomicBool::new(false),
                 archive_requests: AtomicUsize::new(0),
                 mirror: out.join("mirror"),
+                staging: out.join("data").join("staging"),
                 gate: Gate::new_capped(MIN_THREADS.min(cap), cap),
                 cancel: Arc::new(AtomicBool::new(false)),
                 counters: Counters::default(),
@@ -1936,6 +2038,7 @@ impl Engine {
                 refresh: Mutex::new(HashSet::new()),
                 no_snapshot: Mutex::new(HashMap::new()),
                 snapshots: Mutex::new(HashMap::new()),
+                checked_captures: Mutex::new(HashSet::new()),
                 types: Mutex::new(TypeCounts::default()),
                 cb: std::sync::OnceLock::new(),
                 dedup: Mutex::new(HashMap::new()),
@@ -2281,33 +2384,25 @@ impl Engine {
         let Ok(text) = fs::read_to_string(long_path(&self.snapshots_path())) else {
             return;
         };
-        let Ok(mut map) = self.shared.snapshots.lock() else {
-            return;
-        };
+        let mut map = self.shared.snapshots.lock().unwrap();
         for line in text.lines() {
-            if let Some((path, stamp)) = line.split_once('\t')
+            let mut fields = line.splitn(4, '\t');
+            if let (Some(path), Some(stamp)) = (fields.next(), fields.next())
                 && !path.is_empty()
                 && stamp.len() >= 8
             {
-                map.entry(path.to_string())
-                    .or_insert_with(|| stamp.to_string());
+                map.entry(path.to_string()).or_insert_with(|| Capture {
+                    stamp: stamp.to_string(),
+                    mode: fields.next().unwrap_or_default().to_string(),
+                    file_id: fields.next().unwrap_or_default().to_string(),
+                });
             }
         }
     }
 
-    /// Сохранить даты снимков: из загрузки этого прогона и из журнала сборки.
+    /// Сохранить даты и режимы фактически загруженных снимков.
     fn save_snapshots(&self) {
-        let mut all: HashMap<String, String> = match self.shared.snapshots.lock() {
-            Ok(map) => map.clone(),
-            Err(_) => return,
-        };
-        if let Ok(journal) = self.journal.lock() {
-            for (rel, entry) in journal.iter() {
-                if entry.snapshot.len() >= 8 {
-                    all.insert(rel.clone(), entry.snapshot.clone());
-                }
-            }
-        }
+        let all = self.shared.snapshots.lock().unwrap();
         if all.is_empty() {
             return;
         }
@@ -2317,7 +2412,11 @@ impl Engine {
         for key in keys {
             out.push_str(key);
             out.push('\t');
-            out.push_str(&all[key]);
+            out.push_str(&all[key].stamp);
+            out.push('\t');
+            out.push_str(&all[key].mode);
+            out.push('\t');
+            out.push_str(&all[key].file_id);
             out.push('\n');
         }
         let _ = fs::create_dir_all(long_path(&self.data_dir));
@@ -2450,17 +2549,11 @@ impl Engine {
     /// `walk_files_detailed` отфильтровывает `.part`, чтобы они не попали в сборку,
     /// поэтому для уборки используется отдельный обход без этого фильтра.
     fn cleanup_temp(&self) -> usize {
-        let mut removed = 0usize;
-        if long_path(&self.mirror).exists() {
-            removed += clean_temp_dir(&self.mirror);
-            *self.mirror_cache.lock().unwrap() = None;
-        }
-        if long_path(&self.data_dir).exists() {
-            removed += clean_temp_dir(&self.data_dir);
-        }
-        removed
+        *self.mirror_cache.lock().unwrap() = None;
+        clean_temp_dir(&self.data_dir)
     }
 
+    /// Запрос к CDX для основного адреса.
     fn cdx_query(&self, extra: &str) -> String {
         let match_type = match *self.shared.match_type.lock().unwrap() {
             MatchType::Domain => "domain",
@@ -3273,7 +3366,7 @@ impl Engine {
         let mut items: Vec<Item> = by_path.into_values().collect();
         items.sort_by(|a, b| a.url.cmp(&b.url));
         // Адреса, у которых снимка нет, повторяются не каждый прогон (ФТ-135).
-        if self.retry_missing_days > 0 {
+        if self.retry_missing_days > 0 && self.snapshot == SnapshotMode::Newest && !self.refresh {
             let known = self.load_no_snapshot();
             if !known.is_empty() {
                 let ttl = u64::from(self.retry_missing_days) * 86_400;
@@ -3400,7 +3493,36 @@ impl Engine {
     fn download(&mut self) -> Result<(), String> {
         fs::create_dir_all(long_path(&self.mirror)).map_err(|e| explain_io_error(&e))?;
         // Что перекачать заново: снимок старше срока свежести (ФТ-130).
-        let refresh = self.stale_paths();
+        let mut refresh = self.stale_paths();
+        let mode = self.snapshot.tag();
+        let policy_path = self.data_dir.join("capture-mode");
+        let previous_mode = match fs::read_to_string(long_path(&policy_path)) {
+            Ok(value) => value,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => "newest".to_string(),
+            Err(err) => return Err(explain_io_error(&err)),
+        };
+        let captures = self.shared.snapshots.lock().unwrap();
+        refresh.extend(self.items.iter().filter_map(|item| {
+            let path = self.mirror.join(&item.path);
+            let current_file = capture_file_id(&path)?;
+            let matches = match captures.get(&item.path) {
+                Some(capture) if !capture.mode.is_empty() => {
+                    capture.mode == mode && capture.file_id == current_file
+                }
+                // Старое зеркало без отметки режима годится для прежнего
+                // режима по умолчанию. Не используем такие файлы после смены.
+                _ => previous_mode == "newest" && mode == "newest",
+            };
+            (self.refresh || !matches).then(|| item.path.clone())
+        }));
+        drop(captures);
+        if previous_mode != mode {
+            let temp = policy_path.with_extension("part");
+            fs::create_dir_all(long_path(&self.data_dir)).map_err(|e| explain_io_error(&e))?;
+            fs::write(long_path(&temp), &mode).map_err(|e| explain_io_error(&e))?;
+            fs::rename(long_path(&temp), long_path(&policy_path))
+                .map_err(|e| explain_io_error(&e))?;
+        }
         if !refresh.is_empty() {
             self.shared.log(crate::tr::pick(
                 format!(
@@ -3765,6 +3887,7 @@ impl Engine {
         let _ = controller.join();
         self.save_content_types();
         self.save_no_snapshot();
+        self.save_snapshots();
         self.emit("download", 85.0, "", true);
         if let Ok(slot) = self.shared.disk_full_error.lock()
             && let Some(err) = slot.as_ref()
@@ -3828,19 +3951,19 @@ impl Engine {
     /// Поэтому «грязные» страницы проверку пропуска не проходят.
     fn build_dirty(&self, dirty: Option<&HashSet<String>>) -> Result<usize, String> {
         let files = self.mirror_list();
-        // Отпечатки адресов: пропуск пересборки решается размером и отпечатком,
-        // а не временем изменения файла (ФТ-146).
-        let digests: HashMap<String, String> = self
-            .items
-            .iter()
-            .filter(|item| !item.digest.is_empty())
-            .map(|item| (item.path.clone(), item.digest.clone()))
-            .collect();
         let index = Index::of(&files, &self.mirror);
         let total = files.len().max(1);
 
         let journal = self.load_journal();
         let incremental = !journal.is_empty();
+        // Добавление или исчезновение ресурса меняет разрешение ссылок даже
+        // у страниц с неизменившимися байтами (включая подстановки по имени).
+        let index_changed = files.len() != journal.len()
+            || files.iter().any(|path| {
+                path.strip_prefix(&self.mirror).is_ok_and(|rel| {
+                    !journal.contains_key(&rel.to_string_lossy().replace('\\', "/"))
+                })
+            });
         if !incremental && long_path(&self.site_dir).exists() {
             // remove_dir_all спотыкается о длинные пути Windows (глубокие каталоги
             // архивных сайтов): чистим своим обходом, добавляя префикс \\?\.
@@ -3906,12 +4029,19 @@ impl Engine {
                         .snapshots
                         .lock()
                         .ok()
-                        .and_then(|map| map.get(&rel).cloned())
+                        .and_then(|map| map.get(&rel).map(|capture| capture.stamp.clone()))
                         .or_else(|| journal.get(&rel).map(|prev| prev.snapshot.clone()))
                         .unwrap_or_default();
                     let meta = fs::metadata(long_path(src)).ok()?;
                     let size = meta.len();
-                    let journal_digest = digests.get(&rel).cloned().unwrap_or_default();
+                    let journal_digest = match mirror_digest(src) {
+                        Ok(digest) => digest,
+                        Err(err) => {
+                            self.log_write_error(&rel, &err);
+                            self.bump_build(&done, total);
+                            return None;
+                        }
+                    };
                     let mtime = meta
                         .modified()
                         .ok()
@@ -3919,16 +4049,16 @@ impl Engine {
                         .map(|d| d.as_secs())
                         .unwrap_or(0);
 
-                    // Файл уже собран и в зеркале не менялся: переписывать нечего.
+                    let lower = rel.to_lowercase();
+                    let is_page = lower.ends_with(".html") || lower.ends_with(".htm");
+                    let rewrites_links =
+                        is_page || lower.ends_with(".css") || lower.ends_with(".js");
                     let dirty_page = dirty.is_some_and(|set| set.contains(&rel));
-                    // Пропуск по размеру и отпечатку: время изменения ненадёжно —
-                    // его меняет распаковка копии и перенос между дисками.
-                    let same_content = prev_digest_ok(journal.get(&rel), &journal_digest);
                     if let Some(prev) = journal.get(&rel)
                         && prev.size == size
-                        && same_content
-                        && long_path(&dst).exists()
-                        && !dirty_page
+                        && prev.digest == journal_digest
+                        && long_path(&dst).is_file()
+                        && !(dirty_page || index_changed && rewrites_links)
                     {
                         skipped.fetch_add(1, Ordering::Relaxed);
                         if prev.page {
@@ -3938,38 +4068,24 @@ impl Engine {
                             self.foreign_built.fetch_add(1, Ordering::Relaxed);
                         }
                         self.bump_build(&done, total);
-                        // Отметку проверки двигаем только для файлов, которые в этом
-                        // прогоне действительно спрашивали у архива (набор `refresh`).
-                        // Обновлять её на каждом пропуске нельзя: срок «проверить
-                        // заново» (--refresh-days) тогда не наступает никогда и новый
-                        // снимок остаётся незамеченным. Не обновлять вовсе тоже
-                        // нельзя: запись навсегда остаётся просроченной, и каждый
-                        // прогон заново качает весь объём зеркала.
                         let mut entry = prev.clone();
-                        if self
-                            .shared
-                            .refresh
-                            .lock()
-                            .map(|set| set.contains(&rel))
-                            .unwrap_or(false)
-                        {
+                        entry.snapshot = snapshot;
+                        if self.shared.checked_captures.lock().unwrap().contains(&rel) {
                             entry.checked = now_secs();
                         }
                         return Some((rel, entry));
                     }
+                    let checked = journal
+                        .get(&rel)
+                        .filter(|_| !self.shared.checked_captures.lock().unwrap().contains(&rel))
+                        .map_or_else(now_secs, |entry| entry.checked);
 
                     if let Some(parent) = dst.parent() {
                         self.ensure_dir(&dirs, parent);
                     }
-                    let lower = rel.to_lowercase();
                     let src_dir = rel.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
-                    let is_page = lower.ends_with(".html") || lower.ends_with(".htm");
 
-                    if lower.ends_with(".html")
-                        || lower.ends_with(".htm")
-                        || lower.ends_with(".css")
-                        || lower.ends_with(".js")
-                    {
+                    if rewrites_links {
                         if self.text_limit > 0 && size > self.text_limit as u64 {
                             // ФТ-142 / ФТ-143: огромный текстовый файл не читается в память
                             // и копируется без переписывания ссылок.
@@ -4006,7 +4122,7 @@ impl Engine {
                                     page: is_page,
                                     foreign: false,
                                     snapshot,
-                                    checked: now_secs(),
+                                    checked,
                                 },
                             ));
                         }
@@ -4058,7 +4174,7 @@ impl Engine {
                                     page: false,
                                     foreign: is_page,
                                     snapshot,
-                                    checked: now_secs(),
+                                    checked,
                                 },
                             ));
                         }
@@ -4154,13 +4270,8 @@ impl Engine {
                                     let is_set = attr.eq_ignore_ascii_case("srcset")
                                         || attr.eq_ignore_ascii_case("data-srcset");
                                     if is_set && quoted {
-                                        let items: Vec<String> = value
-                                            .split(',')
-                                            .filter(|s| !s.trim().is_empty())
-                                            .map(|item| {
-                                                let mut bits = item.split_whitespace();
-                                                let url = bits.next().unwrap_or("");
-                                                let rest: Vec<&str> = bits.collect();
+                                        let items: Vec<String> = srcset_candidates(value)
+                                            .map(|(url, descriptor)| {
                                                 let new_url = self.rewrite_ref_inner(
                                                     url,
                                                     src_dir,
@@ -4169,10 +4280,19 @@ impl Engine {
                                                     Some(&minifier_cache),
                                                     true,
                                                 );
-                                                if rest.is_empty() {
+                                                let target = if url.starts_with('/')
+                                                    && !url.starts_with("//")
+                                                    && new_url.starts_with("http")
+                                                {
+                                                    url
+                                                } else {
+                                                    &new_url
+                                                };
+                                                collect(target, quoted);
+                                                if descriptor.is_empty() {
                                                     new_url
                                                 } else {
-                                                    format!("{new_url} {}", rest.join(" "))
+                                                    format!("{new_url} {descriptor}")
                                                 }
                                             })
                                             .collect();
@@ -4322,7 +4442,7 @@ impl Engine {
                                 page: is_page,
                                 foreign: false,
                                 snapshot,
-                                checked: now_secs(),
+                                checked,
                             },
                         ));
                     }
@@ -4364,7 +4484,7 @@ impl Engine {
                             page: false,
                             foreign: false,
                             snapshot,
-                            checked: now_secs(),
+                            checked,
                         },
                     ))
                 })
@@ -5342,6 +5462,12 @@ impl Engine {
         }
         fs::create_dir_all(long_path(&self.out)).map_err(|e| explain_io_error(&e))?;
         // Временные файлы прошлых прогонов: при прерывании они остаются (Д-16).
+        let _output_lock = lock_output(&self.out).map_err(|err| {
+            crate::tr::pick(
+                format!("не удалось занять папку вывода: {err}"),
+                format!("could not lock the output folder: {err}"),
+            )
+        })?;
         let removed = self.cleanup_temp();
         if removed > 0 {
             self.shared.log(crate::tr::pick(
@@ -5408,6 +5534,7 @@ impl Engine {
                 self.build_dirty(Some(&pages))?;
             }
             self.flush_build_counters();
+            self.save_snapshots();
             self.ensure_not_cancelled()?;
             stats = self.verify();
             self.ensure_not_cancelled()?;
@@ -5645,20 +5772,19 @@ impl Engine {
     fn fetch_target(&self, item: &Item) -> bool {
         // Добор делает одну попытку по свежему снимку: цепочка из шести запросов
         // на каждую из сотен целей — это тысячи запросов к архиву (ФТ-128).
-        let target = SnapshotMode::Newest.target(&item.ts);
+        let target = self.snapshot.target(&item.ts);
+        let target = if target.is_empty() {
+            stamp_now()
+        } else {
+            target
+        };
         match self.shared.attempt(item, &target, self.stub_bytes) {
             Attempt::Saved { memento } => {
-                self.remember_snapshot(item, memento.unwrap_or(target));
+                self.shared
+                    .remember_capture(item, memento.unwrap_or(target), &self.snapshot);
                 true
             }
             _ => false,
-        }
-    }
-
-    /// Запомнить дату снимка файла для журнала и отчёта (ФТ-129).
-    fn remember_snapshot(&self, item: &Item, stamp: String) {
-        if let Ok(mut map) = self.shared.snapshots.lock() {
-            map.insert(item.path.clone(), stamp);
         }
     }
 }
@@ -6949,7 +7075,7 @@ fn walk_files_detailed(root: &Path) -> (Vec<PathBuf>, Vec<(PathBuf, String)>) {
                 if seen.insert(path.clone()) {
                     stack.push(path);
                 }
-            } else if kind.is_file() && !is_temp_file(&path) {
+            } else if kind.is_file() {
                 out.push(path);
             }
         }
@@ -7866,15 +7992,249 @@ mod build_tests {
         );
 
         // 2. Файл попал в набор перепроверки: отметка обновляется.
-        if let Ok(mut set) = engine.shared.refresh.lock() {
-            set.insert("index.html".to_string());
-        }
+        engine
+            .shared
+            .checked_captures
+            .lock()
+            .unwrap()
+            .insert("index.html".to_string());
         engine.build().unwrap();
         let third = fs::read_to_string(&journal_file).unwrap();
         assert!(
             !third.contains("\"checked\":0,"),
             "после перепроверки отметка обновлена: {third}"
         );
+    }
+
+    fn review_item(path: &str) -> Item {
+        let url = format!("https://example.com/{path}");
+        Item {
+            url: url.clone(),
+            orig: url,
+            ts: "20260101000000".into(),
+            mime: "text/html".into(),
+            path: path.into(),
+            kind: "html",
+            len: 100,
+            digest: "same-cdx-digest".into(),
+            same_as: String::new(),
+        }
+    }
+
+    fn review_archive(
+        engine: &mut Engine,
+        responses: Vec<(&'static str, &'static str, &'static str)>,
+    ) -> std::thread::JoinHandle<()> {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let addr = listener.local_addr().unwrap();
+        Arc::get_mut(&mut engine.shared).unwrap().agent_archive = format!("http://{addr}");
+        std::thread::spawn(move || {
+            for (status, headers, body) in responses {
+                let deadline = Instant::now() + Duration::from_secs(3);
+                let mut stream = loop {
+                    match listener.accept() {
+                        Ok((stream, _)) => break stream,
+                        Err(err)
+                            if err.kind() == std::io::ErrorKind::WouldBlock
+                                && Instant::now() < deadline =>
+                        {
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(err) => panic!("archive fixture: {err}"),
+                    }
+                };
+                stream.set_nonblocking(false).unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                assert!(stream.read(&mut [0u8; 2048]).unwrap() > 0);
+                write!(stream, "HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            }
+        })
+    }
+
+    #[test]
+    fn refresh_failure_preserves_previous_snapshot() {
+        let root = workdir("refresh-keeps-capture");
+        let body = "<html><body>Previously downloaded page</body></html>";
+        put(&root, "page.html", body.as_bytes());
+        let mut engine = Engine::new("example.com", &root, 1, 0).unwrap();
+        let server = review_archive(&mut engine, vec![("404 Not Found", "", "")]);
+        engine.set_fallback_depth(0);
+        engine
+            .shared
+            .refresh
+            .lock()
+            .unwrap()
+            .insert("page.html".into());
+        engine.shared.fetch_one(&review_item("page.html"));
+        server.join().unwrap();
+        assert_eq!(
+            fs::read_to_string(root.join("mirror/page.html")).unwrap(),
+            body
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn different_capture_cannot_be_used_for_deduplication() {
+        let root = workdir("dedup-capture");
+        let mut engine = Engine::new("example.com", &root, 1, 0).unwrap();
+        engine.set_snapshot(SnapshotMode::Oldest);
+        let first = "<html><body>This came from an older capture</body></html>";
+        let second = "<html><body>This came from the requested capture</body></html>";
+        let server = review_archive(
+            &mut engine,
+            vec![
+                (
+                    "200 OK",
+                    "Memento-Datetime: Mon, 01 Dec 2025 00:00:00 GMT\r\n",
+                    first,
+                ),
+                (
+                    "200 OK",
+                    "Memento-Datetime: Thu, 01 Jan 2026 00:00:00 GMT\r\n",
+                    second,
+                ),
+            ],
+        );
+        engine.set_stub_bytes(20);
+        engine.shared.fetch_one(&review_item("first.html"));
+        engine.shared.fetch_one(&review_item("second.html"));
+        server.join().unwrap();
+        assert_eq!(
+            fs::read_to_string(root.join("mirror/second.html")).unwrap(),
+            second
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn matching_exact_capture_can_be_deduplicated() {
+        let root = workdir("dedup-exact");
+        let mut engine = Engine::new("example.com", &root, 1, 0).unwrap();
+        engine.set_snapshot(SnapshotMode::Oldest);
+        engine.set_stub_bytes(20);
+        let body = "<html><body>This is the matching capture</body></html>";
+        let server = review_archive(
+            &mut engine,
+            vec![(
+                "200 OK",
+                "Memento-Datetime: Thu, 01 Jan 2026 00:00:00 GMT\r\n",
+                body,
+            )],
+        );
+        engine.shared.fetch_one(&review_item("first.html"));
+        server.join().unwrap();
+        engine.shared.fetch_one(&review_item("second.html"));
+        assert_eq!(engine.shared.archive_requests(), 1);
+        assert_eq!(
+            fs::read_to_string(root.join("mirror/second.html")).unwrap(),
+            body
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn changing_snapshot_mode_refreshes_mirror() {
+        let root = workdir("capture-mode");
+        put(
+            &root,
+            "page.html",
+            b"<html><body>Newest capture</body></html>",
+        );
+        build(&root);
+        let mut engine = Engine::new("example.com", &root, 1, 0).unwrap();
+        engine.set_snapshot(SnapshotMode::Oldest);
+        engine.set_stub_bytes(20);
+        engine.items = vec![review_item("page.html")];
+        let body = "<html><body>Oldest capture</body></html>";
+        let server = review_archive(&mut engine, vec![("200 OK", "", body)]);
+        engine.download().unwrap();
+        server.join().unwrap();
+        engine.build().unwrap();
+        assert_eq!(read(&root, "page.html"), body);
+        let mut repeat = Engine::new("example.com", &root, 1, 0).unwrap();
+        repeat.set_snapshot(SnapshotMode::Oldest);
+        repeat.load_snapshots();
+        repeat.items = vec![review_item("page.html")];
+        repeat.download().unwrap();
+        assert_eq!(repeat.shared.archive_requests(), 0);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn same_length_change_without_cdx_digest_rebuilds() {
+        let root = workdir("same-length");
+        put(&root, "index.html", b"<html><body>first</body></html>");
+        build(&root);
+        put(&root, "index.html", b"<html><body>other</body></html>");
+        build(&root);
+        assert!(read(&root, "index.html").contains("other"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn new_dependency_relinks_unchanged_page() {
+        let root = workdir("new-dependency");
+        put(
+            &root,
+            "index.html",
+            br#"<html><body><img src="/photo.png"></body></html>"#,
+        );
+        build(&root);
+        assert!(read(&root, "index.html").contains("https://example.com/photo.png"));
+        put(&root, "photo.png", b"fixture");
+        let engine = build(&root);
+        let updated = read(&root, "index.html");
+        assert!(!updated.contains("https://example.com/photo.png"));
+        assert_eq!(engine.verify().broken, 0);
+        let _ = fs::remove_file(root.join("mirror/photo.png"));
+        let engine = build(&root);
+        assert!(read(&root, "index.html").contains("https://example.com/photo.png"));
+        assert_eq!(engine.verify().broken, 1);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn literal_part_suffix_is_an_archived_resource() {
+        let root = workdir("literal-part");
+        let path = paths::url_to_local_path("https://example.com/package.part");
+        put(&root, &path, b"valid completed resource");
+        let engine = Engine::new("example.com", &root, 1, 0).unwrap();
+        let staged = engine
+            .shared
+            .stage_path(&root.join("mirror/file.html"))
+            .unwrap();
+        fs::write(staged, b"partial download").unwrap();
+        assert_eq!(engine.cleanup_temp(), 1);
+        engine.build().unwrap();
+        assert_eq!(read(&root, &path), "valid completed resource");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn srcset_keeps_data_url_and_reports_missing_candidate() {
+        let root = workdir("srcset-candidates");
+        let data = "data:image/gif;base64,R0lGODlhAQABAIAAAAUEBA==";
+        let html =
+            format!(r#"<html><body><img srcset="{data} 1x, /missing.png 2x"></body></html>"#);
+        put(&root, "index.html", html.as_bytes());
+        let engine = build(&root);
+        assert!(read(&root, "index.html").contains(data));
+        assert_eq!(engine.verify().broken, 1);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn output_lock_excludes_a_second_writer() {
+        let root = workdir("output-lock");
+        let lock = lock_output(&root).unwrap();
+        assert!(lock_output(&root).is_err());
+        drop(lock);
+        assert!(lock_output(&root).is_ok());
+        let _ = fs::remove_dir_all(&root);
     }
 
     fn put(root: &Path, rel: &str, data: &[u8]) {
@@ -8985,7 +9345,7 @@ mod build_tests {
     #[test]
     fn cleanup_temp_removes_part_files() {
         let root = workdir("cleanpart");
-        let m_sub = root.join("mirror").join("sub");
+        let m_sub = root.join("data").join("staging").join("sub");
         let d_dir = root.join("data");
         fs::create_dir_all(&m_sub).unwrap();
         fs::create_dir_all(&d_dir).unwrap();
@@ -9191,7 +9551,7 @@ mod build_tests {
             head_bytes: body.to_vec(),
             tmp: tmp.clone(),
         };
-        assert!(engine.shared.commit(&item, &saved, 20).is_none());
+        assert!(engine.shared.commit(&item, &saved, 20).unwrap().is_none());
         assert_eq!(engine.shared.counters.mismatched.load(Ordering::Relaxed), 1);
         assert!(!tmp.exists());
         let _ = fs::remove_dir_all(&root);
