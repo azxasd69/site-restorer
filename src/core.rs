@@ -1,6 +1,9 @@
 //! Ядро: инвентаризация архива, параллельная загрузка с AIMD, сборка оффлайн-копии,
 //! проверка ссылок и отчёт.
 
+mod publication;
+mod workspace;
+
 use crate::paths;
 use crate::sanitize::sanitize_site;
 
@@ -635,6 +638,7 @@ impl TypeCounts {
 
 #[derive(Clone)]
 struct Capture {
+    url: String,
     stamp: String,
     mode: String,
     file_id: String,
@@ -1530,6 +1534,7 @@ impl Shared {
         self.snapshots.lock().unwrap().insert(
             item.path.clone(),
             Capture {
+                url: item.url.clone(),
                 stamp,
                 mode: mode.tag(),
                 file_id: capture_file_id(&self.mirror.join(&item.path)).unwrap_or_default(),
@@ -2411,7 +2416,7 @@ impl Engine {
         };
         let mut map = self.shared.snapshots.lock().unwrap();
         for line in text.lines() {
-            let mut fields = line.splitn(4, '\t');
+            let mut fields = line.splitn(5, '\t');
             if let (Some(path), Some(stamp)) = (fields.next(), fields.next())
                 && !path.is_empty()
                 && stamp.len() >= 8
@@ -2420,6 +2425,7 @@ impl Engine {
                     stamp: stamp.to_string(),
                     mode: fields.next().unwrap_or_default().to_string(),
                     file_id: fields.next().unwrap_or_default().to_string(),
+                    url: fields.next().unwrap_or_default().to_string(),
                 });
             }
         }
@@ -2442,6 +2448,8 @@ impl Engine {
             out.push_str(&all[key].mode);
             out.push('\t');
             out.push_str(&all[key].file_id);
+            out.push('\t');
+            out.push_str(&all[key].url.replace(['\t', '\n', '\r'], ""));
             out.push('\n');
         }
         let _ = fs::create_dir_all(long_path(&self.data_dir));
@@ -3537,7 +3545,9 @@ impl Engine {
             let current_file = capture_file_id(&path)?;
             let matches = match captures.get(&item.path) {
                 Some(capture) if !capture.mode.is_empty() => {
-                    capture.mode == mode && capture.file_id == current_file
+                    capture.mode == mode
+                        && capture.file_id == current_file
+                        && (capture.url.is_empty() || capture.url == item.url)
                 }
                 // Старое зеркало без отметки режима годится для прежнего
                 // режима по умолчанию. Не используем такие файлы после смены.
@@ -3984,6 +3994,7 @@ impl Engine {
     /// добора: ссылка, оставленная абсолютной, так и осталась бы абсолютной.
     /// Поэтому «грязные» страницы проверку пропуска не проходят.
     fn build_dirty(&self, dirty: Option<&HashSet<String>>) -> Result<usize, String> {
+        self.ensure_not_cancelled()?;
         let files = self.mirror_list();
         let index = Index::of(&files, &self.mirror);
         let total = files.len().max(1);
@@ -4525,6 +4536,25 @@ impl Engine {
                 .collect()
         });
 
+        self.ensure_not_cancelled()?;
+        let failed = files
+            .len()
+            .saturating_sub(results.len())
+            .max(self.write_errors.load(Ordering::Relaxed));
+        if failed > 0 || (results.is_empty() && !self.items.is_empty()) {
+            return Err(crate::tr::pick(
+                format!(
+                    "Сборка не завершена. Обработано {} из {}, ошибок {failed}",
+                    results.len(),
+                    files.len()
+                ),
+                format!(
+                    "Build incomplete. Processed {} of {}, errors {failed}",
+                    results.len(),
+                    files.len()
+                ),
+            ));
+        }
         // Один обход готовой копии на все нужды: уборка сирот, проверка и отчёт.
         let (site_files, unreadable) = walk_files_detailed(&self.site_dir);
         self.note_unreadable(&self.site_dir.clone(), &unreadable);
@@ -4554,7 +4584,7 @@ impl Engine {
             self.site_files.store(final_files.len(), Ordering::Relaxed);
             *self.site_cache.lock().unwrap() = Some(Arc::clone(&final_files));
         }
-        self.save_journal();
+        self.save_journal()?;
 
         let summary = self.enc_summary();
         if !summary.is_empty() {
@@ -4685,12 +4715,24 @@ impl Engine {
         }
     }
 
+    fn output_file(&self, n: usize, live: PathBuf) -> PathBuf {
+        if self.site_dir == self.out.join("site") {
+            live
+        } else {
+            publication::Publication::new(self).next(n)
+        }
+    }
+
     fn journal_path(&self) -> PathBuf {
-        self.data_dir.join("build.jsonl")
+        self.output_file(1, self.data_dir.join("build.jsonl"))
     }
 
     fn load_journal(&self) -> HashMap<String, JournalEntry> {
-        let Ok(text) = fs::read_to_string(long_path(&self.journal_path())) else {
+        let mut path = self.journal_path();
+        if !long_path(&path).exists() {
+            path = self.data_dir.join("build.jsonl");
+        }
+        let Ok(text) = fs::read_to_string(long_path(&path)) else {
             return HashMap::new();
         };
         // Метка формата: журнал другой версии программы описывает иную логику
@@ -4715,7 +4757,7 @@ impl Engine {
         )
     }
 
-    fn save_journal(&self) {
+    fn save_journal(&self) -> Result<(), String> {
         let journal = self.journal.lock().unwrap();
         let mut out = String::with_capacity(journal.len() * 128);
         out.push_str(&self.journal_tag());
@@ -4750,9 +4792,9 @@ impl Engine {
             let _ = fs::create_dir_all(long_path(parent));
         }
         let tmp = path.with_extension("jsonl.part");
-        if fs::write(long_path(&tmp), out).is_ok() {
-            let _ = fs::rename(long_path(&tmp), long_path(&path));
-        }
+        fs::write(long_path(&tmp), out)
+            .and_then(|_| fs::rename(long_path(&tmp), long_path(&path)))
+            .map_err(|e| explain_io_error(&e))
     }
 
     /// Самый старый и самый новый снимок копии по журналу (ФТ-129).
@@ -5142,11 +5184,11 @@ impl Engine {
                 &tr2(
                     &format!(
                         "Статическая копия: корзина, вход и AJAX исходного сайта не работают. Откройте кнопкой «Открыть копию» в программе или командой: site-restorer --serve \"{}\"",
-                        show_path(&self.site_dir)
+                        show_path(&self.out.join("site"))
                     ),
                     &format!(
                         "Static copy: the original cart, sign-in and AJAX do not work. Open via the 'Open copy' button or run: site-restorer --serve \"{}\"",
-                        show_path(&self.site_dir)
+                        show_path(&self.out.join("site"))
                     ),
                 ),
             )
@@ -5406,7 +5448,7 @@ impl Engine {
             .replace("{{rescued}}", &self.rescued.load(Ordering::Relaxed).to_string())
             .replace("{{fresh_warn}}", &fresh_warn)
             .replace("{{encodings}}", &self.report_encodings());
-        let path = self.out.join("report.html");
+        let path = self.output_file(2, self.out.join("report.html"));
         fs::write(long_path(&path), doc).map_err(|e| explain_io_error(&e))?;
         Ok(path)
     }
@@ -5470,16 +5512,8 @@ impl Engine {
         let path = self.data_dir.join("inventory.jsonl");
         let tmp = self.data_dir.join("inventory.jsonl.part");
         fs::write(long_path(&tmp), inv).map_err(|e| explain_io_error(&e))?;
-        if fs::rename(long_path(&tmp), long_path(&path)).is_err() {
-            // Windows заменяет файл при переименовании; отказ означает занятый
-            // файл, поэтому повторяем после удаления (Д-103).
-            let _ = fs::remove_file(long_path(&path));
-            if fs::rename(long_path(&tmp), long_path(&path)).is_err() {
-                let _ = fs::copy(long_path(&tmp), long_path(&path));
-                let _ = fs::remove_file(long_path(&tmp));
-            }
-        }
-        Ok(())
+        fs::rename(long_path(&tmp), long_path(&path))
+            .map_err(|e| format!("inventory.jsonl: {}", explain_io_error(&e)))
     }
 
     pub fn run(&mut self) -> Result<Outcome, String> {
@@ -5515,6 +5549,9 @@ impl Engine {
                 format!("could not lock the output folder: {err}"),
             )
         })?;
+        workspace::claim(self)?;
+        let publication = publication::Publication::new(self);
+        publication.recover().map_err(|e| explain_io_error(&e))?;
         let removed = self.cleanup_temp();
         if removed > 0 {
             self.shared.log(crate::tr::pick(
@@ -5532,6 +5569,19 @@ impl Engine {
         // адреса получили файл ссылкой (ФТ-146).
         self.write_inventory(&self.items)?;
         self.ensure_not_cancelled()?;
+        publication.prepare(self)?;
+        let live = std::mem::replace(&mut self.site_dir, publication.next(0));
+        let result = self.build_candidate();
+        self.site_dir = live;
+        *self.site_cache.lock().unwrap() = None;
+        let stats = result?;
+        self.ensure_not_cancelled()?;
+        publication.commit().map_err(|e| explain_io_error(&e))?;
+        let report = self.out.join("report.html");
+        self.finish(stats, report)
+    }
+
+    fn build_candidate(&mut self) -> Result<Stats, String> {
         self.build()?;
         self.flush_build_counters();
         self.save_snapshots();
@@ -5586,7 +5636,11 @@ impl Engine {
             stats = self.verify();
             self.ensure_not_cancelled()?;
         }
-        let report = self.report(stats)?;
+        self.report(stats)?;
+        Ok(stats)
+    }
+
+    fn finish(&self, stats: Stats, report: PathBuf) -> Result<Outcome, String> {
         self.emit("report", 100.0, crate::tr::t("готово", "done"), true);
         let mut types = [0usize; 8];
         for (i, (_, ok, total)) in self
@@ -8101,6 +8155,8 @@ mod build_tests {
             "после перепроверки отметка обновлена: {third}"
         );
     }
+
+    include!("core/regression.rs");
 
     fn review_item(path: &str) -> Item {
         let url = format!("https://example.com/{path}");
