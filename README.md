@@ -25,15 +25,15 @@
 
 ## Скачать
 
-Актуальная версия — **[v3.6.10](https://github.com/azxasd69/site-restorer/releases/latest)** (18.12.2026). Постоянные ссылки `releases/latest/download/<имя>` всегда ведут на последний выпуск; полная матрица и требования к платформам описаны в [BUILD.md](BUILD.md) и [docs/PLATFORMS.md](docs/PLATFORMS.md).
+Актуальная версия — **[v3.7.0](https://github.com/azxasd69/site-restorer/releases/latest)** (18.12.2026). Постоянные ссылки `releases/latest/download/<имя>` всегда ведут на последний выпуск; полная матрица и требования к платформам описаны в [BUILD.md](BUILD.md) и [docs/PLATFORMS.md](docs/PLATFORMS.md).
 
 | Файл | Платформа | Размер | Назначение |
 |---|---|---|---|
 | [`SiteRestorer-windows-x64.exe`](https://github.com/azxasd69/site-restorer/releases/latest/download/SiteRestorer-windows-x64.exe) | Windows 10/11 x64 | 9,0 МБ | **основной вариант**: окно `egui` + встроенный CLI |
 | [`SiteRestorer-windows-x64-cli.exe`](https://github.com/azxasd69/site-restorer/releases/latest/download/SiteRestorer-windows-x64-cli.exe) | Windows x64 | 4,1 МБ | только командная строка (для скриптов и серверов) |
-| [`SiteRestorer-linux-x64-gui`](https://github.com/azxasd69/site-restorer/releases/latest/download/SiteRestorer-linux-x64-gui) | Linux x64 | 27,8 МБ | нативное окно (нужны `libxkbcommon-x11-0`, `libgl1`, `libegl1`) |
-| [`SiteRestorer-linux-x64-cli`](https://github.com/azxasd69/site-restorer/releases/latest/download/SiteRestorer-linux-x64-cli) | Linux x64 | 12,9 МБ | статический ELF (`musl`, без внешних библиотек) |
-| [`SiteRestorer-linux-x64.tar.gz`](https://github.com/azxasd69/site-restorer/releases/latest/download/SiteRestorer-linux-x64.tar.gz) | Linux x64 | 12,7 МБ | оба Linux-бинарника + `install.sh`, `.desktop`, иконка |
+| [`SiteRestorer-linux-x64-gui`](https://github.com/azxasd69/site-restorer/releases/latest/download/SiteRestorer-linux-x64-gui) | Linux x64 | 27,9 МБ | нативное окно (нужны `libxkbcommon-x11-0`, `libgl1`, `libegl1`) |
+| [`SiteRestorer-linux-x64-cli`](https://github.com/azxasd69/site-restorer/releases/latest/download/SiteRestorer-linux-x64-cli) | Linux x64 | 13,0 МБ | статический ELF (`musl`, без внешних библиотек) |
+| [`SiteRestorer-linux-x64.tar.gz`](https://github.com/azxasd69/site-restorer/releases/latest/download/SiteRestorer-linux-x64.tar.gz) | Linux x64 | 12,8 МБ | оба Linux-бинарника + `install.sh`, `.desktop`, иконка |
 
 К каждому релизу также прикладываются [`SHA256SUMS.txt`](https://github.com/azxasd69/site-restorer/releases/latest/download/SHA256SUMS.txt) и перечень зависимостей [`SBOM-site-restorer.cdx.json`](https://github.com/azxasd69/site-restorer/releases/latest/download/SBOM-site-restorer.cdx.json). Последняя 32-битная сборка для x86 — в архивном релизе [`v3.6.0`](https://github.com/azxasd69/site-restorer/releases/tag/v3.6.0) (причина прекращения описана в [docs/PLATFORMS.md](docs/PLATFORMS.md)).
 
@@ -141,7 +141,9 @@ site-restorer --version [--verbose]
 
 ### Машиночитаемый итог (`RESULT`)
 
-По завершении `--cli` выводит строку вида `RESULT {…}` в JSON со следующими полями: `ok`, `total`, `files`, `mirror`, `unique`, `pages`, `foreign`, `refs`, `broken`, `fallbacks`, `collisions`, `rescued`, `shared`, `left`, `oldest`, `newest`, `site`, `index_total`, `index_pages`, `index_truncated`, `index_failed`, `added_live`, `added_build`, `report`, `archive`, `unreadable`, `archive_requests`.
+По завершении `--cli` выводит строку вида `RESULT {…}` в JSON со следующими полями: `ok`, `total`, `files`, `mirror`, `unique`, `pages`, `foreign`, `refs`, `broken`, `fallbacks`, `collisions`, `rescued`, `shared`, `left`, `oldest`, `newest`, `site`, `index_total`, `index_pages`, `index_truncated`, `index_failed`, `added_live`, `added_build`, `report`, `archive`, `unreadable`, `archive_requests`, `build_planned`, `build_written`, `build_reused`.
+
+С версии 3.7.0 три последних поля описывают последний успешный проход сборки. `build_planned = build_written + build_reused`. Если был добор, это счётчики пересборки. Число файлов `files` может включать дополнительно созданные CSS/JS. Значение `ok` относится к загрузке, включая принятые файлы зеркала. Сначала проверяйте код завершения программы.
 
 ---
 
@@ -159,19 +161,19 @@ site-restorer --version [--verbose]
 
 ### Если адреса отличаются регистром
 
-Страницы `/A` и `/a` могут содержать разные данные. С версии 3.6.10 при совпадении путей без учёта регистра один файл сохраняет обычное имя, другой получает имя вида `__sr_case_<хеш>.html`. Точный путь для каждого адреса указан в `inventory.jsonl`. При просмотре копии используйте переписанные ссылки или встроенный сервер.
+Страницы `/A` и `/a` могут содержать разные данные. С версии 3.7.0 при совпадении путей без учёта регистра один файл сохраняет обычное имя, другой получает имя вида `__sr_case_<хеш>.html`. Точный путь для каждого адреса указан в `inventory.jsonl`. При просмотре копии используйте переписанные ссылки или встроенный сервер.
 
 Если старая версия уже перезаписала страницу, обновление программы само по себе её не вернёт. Сохраните прежнюю копию и повторите восстановление в новой папке.
 
 ### Повторный запуск и отмена
 
-Выделите каждому домену свою папку. Начиная с 3.6.10 домен записывается в `data/project-host`. Для перехода со старой версии нужен журнал сборки с тем же доменом. При отказе сохраните прежние данные и укажите новую папку. Если старые данные уже смешаны, выполните восстановление в пустую папку.
+Выделите каждому домену свою папку. Начиная с 3.7.0 домен записывается в `data/project-host`. Для перехода со старой версии нужен журнал сборки с тем же доменом. При отказе сохраните прежние данные и укажите новую папку. Если старые данные уже смешаны, выполните восстановление в пустую папку.
 
 До замены копии требуется место одновременно для зеркала, предыдущей и новой версий сайта. Подготовка идёт в `data/publication-v1/`. Не редактируйте его. После прерывания запустите тот же проект для восстановления незавершённой замены. Между переименованиями возможен короткий период недоступности. При ошибке записи CLI возвращает 1, при отмене — 130. Загрузки в `mirror/` остаются для докачки.
 
 ### Как читать статистику ссылок
 
-С 3.6.10 ссылка `page.html#part` учитывается при проверке файла, а `#part` внутри страницы пропускается. Наличие самого элемента с таким идентификатором не проверяется. Поэтому число ссылок может отличаться от предыдущих версий. Для добора сохраняются исходный регистр пути и параметры запроса без фрагмента.
+С 3.7.0 ссылка `page.html#part` учитывается при проверке файла, а `#part` внутри страницы пропускается. Наличие самого элемента с таким идентификатором не проверяется. Поэтому число ссылок может отличаться от предыдущих версий. Для добора сохраняются исходный регистр пути и параметры запроса без фрагмента.
 
 Повторная сборка проверяет содержимое готовых файлов. Ручные правки в `site/` могут быть заменены данными из `mirror/`. Храните собственные изменения отдельно. После изменения `--text-limit` или набора `--include-host` журнал обновляется.
 
@@ -189,8 +191,9 @@ site-restorer --version [--verbose]
 
 ```text
 site-restorer/
-├── src/                 Исходники Rust (17 модулей):
-│                        core.rs (движок), serve.rs (встроенный сервер), app.rs (egui),
+├── src/                 Исходники Rust:
+│                        core.rs (управление прогоном), core/ (этапы и тесты),
+│                        serve.rs (встроенный сервер), app.rs (egui),
 │                        main.rs (CLI/точка входа), paths.rs, encoding.rs, sanitize.rs,
 │                        puny.rs, settings.rs, crash.rs, isa.rs, pick.rs, clip.rs,
 │                        clock.rs, links.rs, i18n.rs, tr.rs
@@ -249,7 +252,7 @@ cargo audit && cargo deny check && cargo machete && typos
 
 **Site Restorer** rebuilds a website from the Internet Archive (Wayback Machine). Written in **Rust** (`egui` desktop UI + CLI + built-in HTTP copy server in a single portable binary, MIT-licensed).
 
-### Key capabilities (v3.6.10)
+### Key capabilities (v3.7.0)
 
 - **Archive inventory:** queries Wayback CDX API (`showNumPages`, parallel `2`-thread paging when `numpages > 1` with `503`/`429` backoff and `504 domain → prefix` fallback), normalises URLs and deduplicates collisions by newest snapshot.
 - **Optimised multithreaded download:** persistent `keep-alive` connection pool (`64` total / `32` per host), short non-200 body draining, `AIMD` (`2s` window) driven by `429`/overload/latency signals without false drops on small files, streaming byte counters, `.part` atomic writes with automatic cleanup, and resumable runs.
@@ -265,4 +268,4 @@ site-restorer --cli --site example.com --out ./copy --workers 8
 site-restorer --serve ./copy --port 8080
 ```
 
-Download prebuilt binaries for **Windows x64** (`9.0 MB` GUI / `4.1 MB` CLI) and **Linux x64** (`27.8 MB` GUI / `12.9 MB` static `musl` CLI / `12.7 MB` `.tar.gz`) with `SHA256SUMS.txt` from [GitHub Releases](https://github.com/azxasd69/site-restorer/releases). Only content actually captured by the Internet Archive can be recovered; dynamic backend features (cart, login, search) do not run in a static copy. Use it responsibly for your own websites.
+Download prebuilt binaries for **Windows x64** (`9.0 MB` GUI / `4.1 MB` CLI) and **Linux x64** (`27.9 MB` GUI / `13.0 MB` static `musl` CLI / `12.8 MB` `.tar.gz`) with `SHA256SUMS.txt` from [GitHub Releases](https://github.com/azxasd69/site-restorer/releases). Only content actually captured by the Internet Archive can be recovered; dynamic backend features (cart, login, search) do not run in a static copy. Use it responsibly for your own websites.

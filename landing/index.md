@@ -1,6 +1,6 @@
 # Site Restorer — восстановление сайта из веб-архива
 
-> Site Restorer — портативное приложение для Windows и Linux (v3.6.10), которое собирает копию сайта из Internet Archive: инвентаризирует сохранённые адреса через CDX-индекс, скачивает файлы параллельно по постоянному keep-alive пулу, распаковывает сжатые ассеты, переписывает ссылки, открывает сайт встроенным сервером и формирует отчёт о полноте. Основная сборка — один самодостаточный бинарник на Rust без установки и зависимостей. Лицензия MIT. Интерфейс на русском и английском.
+> Site Restorer — портативное приложение для Windows и Linux (v3.7.0), которое собирает копию сайта из Internet Archive: инвентаризирует сохранённые адреса через CDX-индекс, скачивает файлы параллельно по постоянному keep-alive пулу, распаковывает сжатые ассеты, переписывает ссылки, открывает сайт встроенным сервером и формирует отчёт о полноте. Основная сборка — один самодостаточный бинарник на Rust без установки и зависимостей. Лицензия MIT. Интерфейс на русском и английском.
 
 Ключевое: программа восстанавливает только то, что сохранил архив; динамические функции CMS (корзина, вход, поиск, AJAX) в статической копии не работают.
 
@@ -10,7 +10,7 @@
 - Платформа: Windows 10 (1809+) и Windows 11, x64. Есть CLI и GUI сборки для Linux (x64).
   С версии 3.6.1 выпускаются только 64-битные сборки; последняя 32-битная — 3.6.0.
 - Реализация: Rust + egui для интерфейса; CLI-бинарник без GUI. Python-версия (`legacy/python`) и порт на Go (`ports/go`) — архив в репозитории, в релизах 3.x не собираются.
-- Размеры (v3.6.10): GUI для Windows x64 — 9,0 МБ, CLI — 4,1 МБ, статический CLI для Linux — 12,9 МБ, Linux GUI — 27,8 МБ, пакет `.tar.gz` — 12,7 МБ.
+- Размеры (v3.7.0): GUI для Windows x64 — 9,0 МБ, CLI — 4,1 МБ, статический CLI для Linux — 13,0 МБ, Linux GUI — 27,9 МБ, пакет `.tar.gz` — 12,8 МБ.
 - Поставка: GitHub Releases, к релизу прилагается `SHA256SUMS.txt` с контрольными суммами.
 - Лицензия: MIT. Исходный код открыт.
 - Языки интерфейса: русский, английский, переключение на лету.
@@ -105,9 +105,9 @@ SiteRestorer-windows-x64-cli.exe --cli --site example.com --out D:\copy --worker
 - 32-бит (GUI, 3.6.0, выпуск прекращён): https://github.com/azxasd69/site-restorer/releases/download/v3.6.0/SiteRestorer-windows-x86.exe
 - CLI для Windows x64 (4,1 МБ): https://github.com/azxasd69/site-restorer/releases/latest/download/SiteRestorer-windows-x64-cli.exe
 - CLI для Windows 32-бит (3.6.0): https://github.com/azxasd69/site-restorer/releases/download/v3.6.0/SiteRestorer-windows-x86-cli.exe
-- CLI для Linux x64 (статический, 12,9 МБ): https://github.com/azxasd69/site-restorer/releases/latest/download/SiteRestorer-linux-x64-cli
-- Linux GUI x64 (27,8 МБ): https://github.com/azxasd69/site-restorer/releases/latest/download/SiteRestorer-linux-x64-gui
-- Пакет для Linux (бинари + install.sh + .desktop, 12,7 МБ): https://github.com/azxasd69/site-restorer/releases/latest/download/SiteRestorer-linux-x64.tar.gz
+- CLI для Linux x64 (статический, 13,0 МБ): https://github.com/azxasd69/site-restorer/releases/latest/download/SiteRestorer-linux-x64-cli
+- Linux GUI x64 (27,9 МБ): https://github.com/azxasd69/site-restorer/releases/latest/download/SiteRestorer-linux-x64-gui
+- Пакет для Linux (бинари + install.sh + .desktop, 12,8 МБ): https://github.com/azxasd69/site-restorer/releases/latest/download/SiteRestorer-linux-x64.tar.gz
 - Контрольные суммы: https://github.com/azxasd69/site-restorer/releases/latest/download/SHA256SUMS.txt
 - Все версии: https://github.com/azxasd69/site-restorer/releases
 

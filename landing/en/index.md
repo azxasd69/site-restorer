@@ -1,6 +1,6 @@
 # Site Restorer — rebuild a website from the web archive
 
-> Site Restorer (v3.6.10) is a portable Windows and Linux app that rebuilds a site from the Internet Archive: it inventories URLs via the CDX index, downloads files in parallel over a persistent keep-alive pool, unpacks hidden gzipped assets, rewrites links, serves the copy via a built-in HTTP server and writes a completeness report. Single self-contained Rust binary — no installer, no Python, MIT licensed.
+> Site Restorer (v3.7.0) is a portable Windows and Linux app that rebuilds a site from the Internet Archive: it inventories URLs via the CDX index, downloads files in parallel over a persistent keep-alive pool, unpacks hidden gzipped assets, rewrites links, serves the copy via a built-in HTTP server and writes a completeness report. Single self-contained Rust binary — no installer, no Python, MIT licensed.
 
 Key point: the app recovers only what the archive actually saved; dynamic CMS features (cart, sign-in, search, AJAX) do not work in a static copy.
 
@@ -10,7 +10,7 @@ Key point: the app recovers only what the archive actually saved; dynamic CMS fe
 - Platform: Windows 10 (1809+) and Windows 11, x64. CLI and GUI builds for Linux (x64) are published too.
   From 3.6.1 only 64-bit builds are published; the last 32-bit build is 3.6.0.
 - Implementation: Rust with an egui GUI, plus a CLI-only binary. The Python build (`legacy/python`) and the Go port (`ports/go`) are archived in the repository and no longer released.
-- Sizes (v3.6.10): Windows GUI x64 — 9.0 MB, CLI — 4.1 MB, static Linux CLI — 12.9 MB, Linux GUI — 27.8 MB, Linux `.tar.gz` package — 12.7 MB.
+- Sizes (v3.7.0): Windows GUI x64 — 9.0 MB, CLI — 4.1 MB, static Linux CLI — 13.0 MB, Linux GUI — 27.9 MB, Linux `.tar.gz` package — 12.8 MB.
 - Distribution: GitHub Releases, with a `SHA256SUMS.txt` checksum file attached.
 - License: MIT, source code is open.
 - UI languages: Russian, English, switched on the fly.
@@ -105,9 +105,9 @@ What did not come back:
 - 32-bit GUI (5.6 MB, 3.6.0, no longer built): https://github.com/azxasd69/site-restorer/releases/download/v3.6.0/SiteRestorer-windows-x86.exe
 - Windows x64 CLI (4.1 MB): https://github.com/azxasd69/site-restorer/releases/latest/download/SiteRestorer-windows-x64-cli.exe
 - Windows 32-bit CLI (3.6.0): https://github.com/azxasd69/site-restorer/releases/download/v3.6.0/SiteRestorer-windows-x86-cli.exe
-- Linux x64 CLI, static (12.9 MB): https://github.com/azxasd69/site-restorer/releases/latest/download/SiteRestorer-linux-x64-cli
-- Linux x64 GUI (27.8 MB): https://github.com/azxasd69/site-restorer/releases/latest/download/SiteRestorer-linux-x64-gui
-- Linux package (binaries + install.sh + .desktop, 12.7 MB): https://github.com/azxasd69/site-restorer/releases/latest/download/SiteRestorer-linux-x64.tar.gz
+- Linux x64 CLI, static (13.0 MB): https://github.com/azxasd69/site-restorer/releases/latest/download/SiteRestorer-linux-x64-cli
+- Linux x64 GUI (27.9 MB): https://github.com/azxasd69/site-restorer/releases/latest/download/SiteRestorer-linux-x64-gui
+- Linux package (binaries + install.sh + .desktop, 12.8 MB): https://github.com/azxasd69/site-restorer/releases/latest/download/SiteRestorer-linux-x64.tar.gz
 - Checksums: https://github.com/azxasd69/site-restorer/releases/latest/download/SHA256SUMS.txt
 - All releases: https://github.com/azxasd69/site-restorer/releases
 

@@ -14,11 +14,11 @@ Python (`legacy/python`) и Go (`ports/go`) переведены в архив: 
 |---|---|---|---|
 | `SiteRestorer-windows-x64.exe` | Windows 10/11 x64 | 9,0 МБ | **основной вариант**: окно egui, RU/EN, статический CRT |
 | `SiteRestorer-windows-x64-cli.exe` | Windows x64 | 4,1 МБ | только командная строка |
-| `SiteRestorer-linux-x64-gui` | Linux x64 | 27,8 МБ | окно egui (нужны системные X11/GL) |
-| `SiteRestorer-linux-x64-cli` | Linux x64 | 12,9 МБ | статический ELF (`ldd` → not a dynamic executable) |
-| `SiteRestorer-linux-x64.tar.gz` | Linux x64 | 12,7 МБ | оба бинарника + `.desktop`, иконка, `install.sh` |
+| `SiteRestorer-linux-x64-gui` | Linux x64 | 27,9 МБ | окно egui (нужны системные X11/GL) |
+| `SiteRestorer-linux-x64-cli` | Linux x64 | 13,0 МБ | статический ELF (`ldd` → not a dynamic executable) |
+| `SiteRestorer-linux-x64.tar.gz` | Linux x64 | 12,8 МБ | оба бинарника + `.desktop`, иконка, `install.sh` |
 
-Размеры сняты с релиза **v3.6.10** (18.12.2026) — все пять ассетов. Имя не содержит версию — ссылки
+Размеры сняты с релиза **v3.7.0** (18.12.2026) — все пять ассетов. Имя не содержит версию — ссылки
 `releases/latest/download/<имя>` постоянны; версию печатает `--version`
 и первая строка журнала окна.
 
@@ -186,3 +186,12 @@ objdump -T target/x86_64-unknown-linux-gnu/release/site-restorer \
 Для командной строки есть `SiteRestorer-windows-x64-cli.exe` (сборка
 с `--no-default-features`); если запустить GUI-файл с `--cli`, он подключится
 к консоли терминала, а при перенаправлении вывода в файл — будет писать в файл.
+
+### Локальная нагрузочная проверка без сети
+
+В PowerShell выберите количество страниц от 1 до 100 000. Сценарий создаёт временное зеркало, собирает копию, проверяет ссылки и повторяет сборку с журналом. Сравнивайте сумму prepare_ms и warm_ms, поскольку подготовка каталога тоже требует дисковых операций.
+
+```powershell
+$env:SR_BENCH_FILES = '1000'
+cargo test --locked --release --no-default-features bench_local_pipeline -- --ignored --nocapture --test-threads=1
+```
