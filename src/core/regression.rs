@@ -125,3 +125,125 @@ fn interrupted_publication_restores_previous_copy() {
     assert_eq!(engine.load_journal().len(), 1);
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn regression_text_limit() {
+    let root = workdir("audit-limit");
+    put(
+        &root,
+        "index.html",
+        br#"<html><a href="/news.html">news</a></html>"#,
+    );
+    put(&root, "news.html", b"<html>news</html>");
+    let mut first = Engine::new("example.com", &root, 1, 0).unwrap();
+    first.set_text_limit(10);
+    first.build().unwrap();
+    let second = build(&root);
+    let stale = read(&root, "index.html");
+    fs::remove_file(second.journal_path()).unwrap();
+    build(&root);
+    let clean = read(&root, "index.html");
+    assert_eq!(stale, clean);
+    assert!(clean.contains("href=\"news.html\""));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn regression_minifier() {
+    let root = workdir("audit-min");
+    put(
+        &root,
+        "index.html",
+        br#"<html><link href="/bld/min/?f=css/a.css,css/b.css"></html>"#,
+    );
+    put(&root, "css/a.css", b"a{color:red}");
+    put(&root, "css/b.css", b"b{}");
+    build(&root);
+    let path = fs::read_dir(root.join("site/_min"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    put(&root, "css/a.css", b"a{color:tan}");
+    build(&root);
+    let cached = fs::read_to_string(&path).unwrap();
+    assert!(cached.contains("tan"));
+    assert!(read(&root, "css/a.css").contains("tan"));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn regression_anchor() {
+    let root = workdir("audit-anchor");
+    put(
+        &root,
+        "index.html",
+        br##"<html><a href="missing.html#part">missing</a></html>"##,
+    );
+    let engine = build(&root);
+    let stats = engine.verify();
+    assert_eq!((stats.refs, stats.broken), (1, 1));
+    assert_eq!(engine.broken_keys(), vec!["missing.html"]);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn restores_truncated_or_modified_outputs() {
+    let root = workdir("truncated");
+    put(&root, "index.html", b"<html>good</html>");
+    build(&root);
+    for corrupt in ["", "<html>evil</html>"] {
+        fs::write(root.join("site/index.html"), corrupt).unwrap();
+        build(&root);
+        assert_eq!(read(&root, "index.html"), "<html>good</html>");
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn exact_rescue_address_survives_journal_and_rewrite() {
+    let root = workdir("identity");
+    put(
+        &root,
+        "index.html",
+        br##"<html><img src="Images/Logo.PNG?v=2#p"><a href="#section">jump</a></html>"##,
+    );
+    build(&root);
+    let mut engine = build(&root);
+    assert_eq!(engine.verify().refs, 1);
+    let keys = engine.broken_keys();
+    assert_eq!(keys, vec!["Images/Logo.PNG?v=2"]);
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    Arc::get_mut(&mut engine.shared).unwrap().agent_archive =
+        format!("http://{}", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        let mut buf = [0; 4096];
+        let n = socket.read(&mut buf).unwrap();
+        let line = String::from_utf8_lossy(&buf[..n])
+            .lines()
+            .next()
+            .unwrap()
+            .to_string();
+        let body = "x".repeat(512);
+        write!(
+            socket,
+            "HTTP/1.1 200 OK\r\nContent-Length: 512\r\nConnection: close\r\n\r\n{body}"
+        )
+        .unwrap();
+        line
+    });
+    let count = engine.rescue(&keys);
+    let line = server.join().unwrap();
+    assert!(line.contains("Images/Logo.PNG?v=2 "), "{line}");
+    assert_eq!(count, 1);
+    engine.build().unwrap();
+    assert_eq!(engine.verify().broken, 0);
+    let html = read(&root, "index.html");
+    assert!(
+        html.contains("Logo__q_") && html.contains(".PNG#p"),
+        "{html}"
+    );
+    fs::remove_dir_all(root).unwrap();
+}

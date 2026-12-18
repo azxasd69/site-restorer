@@ -1951,6 +1951,9 @@ pub struct Engine {
 /// Повторный прогон пропускает файл, если размер и время изменения в зеркале совпали.
 #[derive(Clone, Default)]
 struct JournalEntry {
+    /// Отпечаток готового файла. Пустое значение требует пересборки.
+    output_digest: String,
+    depends_on_bundle: bool,
     size: u64,
     mtime: u64,
     /// Ключи целей ссылок страницы — для проверки без повторного чтения.
@@ -4102,9 +4105,14 @@ impl Engine {
                     if let Some(prev) = journal.get(&rel)
                         && prev.size == size
                         && prev.digest == journal_digest
-                        && long_path(&dst).is_file()
                         && !(dirty_page || index_changed && rewrites_links)
+                        && !prev.depends_on_bundle
+                        && !prev.output_digest.is_empty()
+                        && mirror_digest(&dst).is_ok_and(|hash| hash == prev.output_digest)
                     {
+                        if self.text_limit > 0 && size > self.text_limit as u64 && rewrites_links {
+                            self.text_skipped.fetch_add(1, Ordering::Relaxed);
+                        }
                         skipped.fetch_add(1, Ordering::Relaxed);
                         if prev.page {
                             pages.fetch_add(1, Ordering::Relaxed);
@@ -4160,6 +4168,8 @@ impl Engine {
                             return Some((
                                 rel.clone(),
                                 JournalEntry {
+                                    output_digest: String::new(),
+                                    depends_on_bundle: false,
                                     size,
                                     digest: journal_digest.clone(),
                                     mtime,
@@ -4212,6 +4222,8 @@ impl Engine {
                             return Some((
                                 rel.clone(),
                                 JournalEntry {
+                                    output_digest: String::new(),
+                                    depends_on_bundle: false,
                                     size,
                                     digest: journal_digest.clone(),
                                     mtime,
@@ -4480,6 +4492,9 @@ impl Engine {
                         return Some((
                             rel.clone(),
                             JournalEntry {
+                                // Сборные CSS/JS зависят от других файлов зеркала.
+                                depends_on_bundle: text.contains("_min/"),
+                                output_digest: String::new(),
                                 size,
                                 digest: journal_digest.clone(),
                                 mtime,
@@ -4522,6 +4537,8 @@ impl Engine {
                     Some((
                         rel.clone(),
                         JournalEntry {
+                            output_digest: String::new(),
+                            depends_on_bundle: false,
                             size,
                             digest: journal_digest.clone(),
                             mtime,
@@ -4532,6 +4549,18 @@ impl Engine {
                             checked,
                         },
                     ))
+                })
+                .filter_map(|(rel, mut entry)| {
+                    if !entry.depends_on_bundle && entry.output_digest.is_empty() {
+                        match mirror_digest(&self.site_dir.join(&rel)) {
+                            Ok(digest) => entry.output_digest = digest,
+                            Err(e) => {
+                                self.log_write_error(&rel, &e);
+                                return None;
+                            }
+                        }
+                    }
+                    Some((rel, entry))
                 })
                 .collect()
         });
@@ -4623,72 +4652,72 @@ impl Engine {
         }
     }
 
-    /// Ключ цели ссылки: нормализованный абсолютный путь без учёта регистра.
-    /// Возвращает None для внешних и служебных ссылок — их не проверяют.
+    /// Адрес для добора хранится с исходным регистром и параметрами.
+    /// Локальный ключ вычисляется отдельно, когда проверяется наличие файла.
     fn ref_key(&self, raw: &str, src_dir: &str) -> Option<String> {
-        let raw = raw.trim();
+        let raw = raw.trim().split('#').next()?;
         if raw.is_empty()
-            || raw.starts_with("http://")
-            || raw.starts_with("https://")
-            || raw.starts_with("//")
-            || raw.starts_with("mailto:")
-            || raw.starts_with("tel:")
-            || raw.starts_with("javascript:")
-            || raw.starts_with("data:")
+            || raw
+                .chars()
+                .any(|c| c.is_whitespace() || c.is_control() || "(){},;'\"*`".contains(c))
         {
             return None;
         }
-        // Совместимость с прежним подсчётом: значения с якорем в отчёте не участвовали.
-        if raw.contains('#') {
+        let absolute;
+        let raw =
+            if raw.starts_with("//") || raw.starts_with("https://") || raw.starts_with("http://") {
+                let parts = paths::parse(raw);
+                if parts.host.trim_start_matches("www.") != self.host || parts.port.is_some() {
+                    return None;
+                }
+                absolute = format!(
+                    "/{}{}",
+                    parts.path.trim_start_matches('/'),
+                    raw.find('?').map_or("", |i| &raw[i..])
+                );
+                &absolute
+            } else {
+                raw
+            };
+        let (path, query) = raw.split_at(raw.find('?').unwrap_or(raw.len()));
+        if path.is_empty() || path.contains([':', '\\']) {
             return None;
         }
-        if raw
-            .chars()
-            .any(|c| c.is_whitespace() || "(){},;'\"*`".contains(c))
-        {
-            return None;
-        }
-        let clean = crate::sanitize::pct_decode(
-            raw.split('?')
-                .next()
-                .unwrap_or("")
-                .split('#')
-                .next()
-                .unwrap_or(""),
-        );
-        let base = if src_dir.is_empty() {
-            self.site_dir.clone()
+        let mut parts: Vec<&str> = if path.starts_with('/') {
+            Vec::new()
         } else {
-            self.site_dir
-                .join(src_dir.replace('/', std::path::MAIN_SEPARATOR_STR))
+            src_dir.split('/').filter(|s| !s.is_empty()).collect()
         };
-        let target = base.join(
-            clean
-                .trim_start_matches('/')
-                .replace('/', std::path::MAIN_SEPARATOR_STR),
-        );
-        let full = norm_key(&target.to_string_lossy().replace('\\', "/")).to_lowercase();
-        // Ключ храним относительно корня копии: журнал становится переносимым
-        // и не раздувается на длину пути рабочего каталога.
-        let root = norm_key(&self.site_dir.to_string_lossy().replace('\\', "/")).to_lowercase();
-        let key = full
-            .strip_prefix(&root)
-            .map(|rest| rest.trim_start_matches('/').to_string())
-            .unwrap_or(full);
-        // Ключ становится путём внутри копии и частью адреса для добора. Абсолютный
-        // путь, буква диска или выход через «..» увели бы запись за пределы копии:
-        // такие ссылки не проверяем и не добираем.
-        // На Linux выход через «..» даёт абсолютный путь без буквы диска («/tmp»),
-        // поэтому начальная косая проверяется отдельно: на Windows её снимает
-        // `trim_start_matches`, и ключ в копии всегда относительный.
-        if key.is_empty()
-            || key.starts_with('/')
-            || key.contains(':')
-            || key.split('/').any(|part| part == "..")
-        {
+        for segment in path.split('/') {
+            match segment {
+                "" | "." => {}
+                ".." => {
+                    parts.pop()?;
+                }
+                _ => {
+                    let decoded = crate::sanitize::pct_decode(segment);
+                    if matches!(decoded.as_ref(), "." | "..") || decoded.contains(['/', '\\', ':'])
+                    {
+                        return None;
+                    }
+                    parts.push(segment);
+                }
+            }
+        }
+        if parts.is_empty() {
             return None;
         }
+        let mut key = parts.join("/");
+        if path.ends_with('/') {
+            key.push('/');
+        }
+        key.push_str(query);
         Some(key)
+    }
+
+    fn local_key(key: &str) -> String {
+        let path = key.split('?').next().unwrap_or(key).trim_end_matches('/');
+        crate::sanitize::pct_decode(path).to_lowercase()
     }
 
     /// Удаляет из копии файлы, которых нет в зеркале. Список файлов копии уже снят:
@@ -4748,12 +4777,14 @@ impl Engine {
     /// Смена режима или окна делает журнал непригодным: копия собирается заново.
     fn journal_tag(&self) -> String {
         format!(
-            "#journal {} {} {} {} {}",
+            "#journal {} {} {} {} {} limit={} hosts={}",
             JOURNAL_FORMAT,
             env!("CARGO_PKG_VERSION"),
             self.host,
             self.snapshot.tag(),
-            self.since.as_deref().unwrap_or("-")
+            self.since.as_deref().unwrap_or("-"),
+            self.text_limit,
+            self.include_hosts.join(",")
         )
     }
 
@@ -4766,14 +4797,16 @@ impl Engine {
             out.push_str("{\"path\":\"");
             out.push_str(&json_escape(rel));
             out.push_str(&format!(
-                "\",\"size\":{},\"mtime\":{},\"page\":{},\"foreign\":{},\"digest\":\"{}\",\"snapshot\":\"{}\",\"checked\":{},\"targets\":[",
+                "\",\"size\":{},\"mtime\":{},\"page\":{},\"foreign\":{},\"digest\":\"{}\",\"snapshot\":\"{}\",\"checked\":{},\"bundle\":{},\"output\":\"{}\",\"targets\":[",
                 entry.size,
                 entry.mtime,
                 entry.page,
                 entry.foreign,
                 json_escape(&entry.digest),
                 json_escape(&entry.snapshot),
-                entry.checked
+                entry.checked,
+                entry.depends_on_bundle,
+                json_escape(&entry.output_digest)
             ));
             for (i, key) in entry.targets.iter().enumerate() {
                 if i > 0 {
@@ -4900,7 +4933,8 @@ impl Engine {
             return index.resolve(&items[0]);
         }
         let cache = cache?;
-        if let Some(hit) = cache.lock().unwrap().get(url) {
+        let mut cache = cache.lock().unwrap();
+        if let Some(hit) = cache.get(url) {
             return hit.clone();
         }
         let ext = items
@@ -4941,16 +4975,20 @@ impl Engine {
             if let Some(parent) = bundle_dst.parent() {
                 let _ = fs::create_dir_all(long_path(parent));
             }
-            if fs::write(long_path(&bundle_dst), &combined).is_ok() {
-                self.minifier_built.fetch_add(1, Ordering::Relaxed);
-                Some(bundle_rel)
-            } else {
-                None
+            match fs::write(long_path(&bundle_dst), &combined) {
+                Ok(()) => {
+                    self.minifier_built.fetch_add(1, Ordering::Relaxed);
+                    Some(bundle_rel)
+                }
+                Err(e) => {
+                    self.log_write_error(&bundle_rel, &e);
+                    None
+                }
             }
         } else {
             None
         };
-        cache.lock().unwrap().insert(url.to_string(), res.clone());
+        cache.insert(url.to_string(), res.clone());
         res
     }
 
@@ -4985,11 +5023,22 @@ impl Engine {
             None
         };
         let Some(url) = absolute else {
-            if index.has_variants && !raw.starts_with('/') && !raw.contains(':') {
-                let (local, anchor) = raw.split_once('#').unwrap_or((raw, ""));
-                let key = norm_key(&format!("{src_dir}/{local}"));
+            if (index.has_variants || raw.contains('?'))
+                && !raw.starts_with('/')
+                && !raw.contains(':')
+            {
+                let anchor = raw.split_once('#').map_or("", |(_, tail)| tail);
+                let Some(key) = self.ref_key(raw, src_dir) else {
+                    return value.to_string();
+                };
                 let rel = paths::url_to_local_path(&format!("https://local/{key}"));
-                if let Some(target) = index.variant(&rel) {
+                if let Some(target) = index.variant(&rel).or_else(|| {
+                    if key.contains('?') {
+                        index.paths.get(&rel.to_lowercase()).cloned()
+                    } else {
+                        None
+                    }
+                }) {
                     let mut out = rel_from(src_dir, &target);
                     if !anchor.is_empty() {
                         out.push('#');
@@ -5022,7 +5071,11 @@ impl Engine {
                 // тупикового пути от корня диска возвращаем `https://<host><path>`.
                 self.shared.counters.left.fetch_add(1, Ordering::Relaxed);
                 if from_root && promote_root_miss {
-                    url
+                    if anchor.is_empty() {
+                        url
+                    } else {
+                        format!("{url}#{anchor}")
+                    }
                 } else {
                     value.to_string()
                 }
@@ -5060,7 +5113,8 @@ impl Engine {
             targets.par_iter().for_each(|keys| {
                 for key in keys.iter() {
                     refs.fetch_add(1, Ordering::Relaxed);
-                    if !known.contains(key.as_str()) && !dirs.contains(key.as_str()) {
+                    let local = Self::local_key(key);
+                    if !known.contains(&local) && !dirs.contains(local.as_str()) {
                         broken.fetch_add(1, Ordering::Relaxed);
                     }
                 }
@@ -5743,7 +5797,7 @@ impl Engine {
         let mut probe = String::with_capacity(64);
         for keys in targets.iter() {
             for key in keys.iter() {
-                if Self::known_key(&known, key, &mut probe) {
+                if Self::known_key(&known, &Self::local_key(key), &mut probe) {
                     continue;
                 }
                 // Ключи с хэшем запроса и чужие хосты не восстанавливаются по адресу.
@@ -5807,6 +5861,12 @@ impl Engine {
                 (url, rel)
             })
             .collect();
+        let mut unique = HashSet::new();
+        let targets: Vec<_> = targets
+            .into_iter()
+            .filter(|(_, path)| unique.insert(path.clone()))
+            .collect();
+        let target_total = targets.len();
         let slice = targets.as_slice();
 
         std::thread::scope(|s| {
@@ -7175,6 +7235,8 @@ fn parse_journal_line(line: &str) -> Option<(String, JournalEntry)> {
     Some((
         path,
         JournalEntry {
+            output_digest: json_field(line, "output").unwrap_or_default(),
+            depends_on_bundle: line.contains(r#""bundle":true"#),
             size,
             digest,
             mtime,
