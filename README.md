@@ -32,7 +32,7 @@
 | [`SiteRestorer-windows-x64.exe`](https://github.com/azxasd69/site-restorer/releases/latest/download/SiteRestorer-windows-x64.exe) | Windows 10/11 x64 | 9,0 МБ | **основной вариант**: окно `egui` + встроенный CLI |
 | [`SiteRestorer-windows-x64-cli.exe`](https://github.com/azxasd69/site-restorer/releases/latest/download/SiteRestorer-windows-x64-cli.exe) | Windows x64 | 4,1 МБ | только командная строка (для скриптов и серверов) |
 | [`SiteRestorer-linux-x64-gui`](https://github.com/azxasd69/site-restorer/releases/latest/download/SiteRestorer-linux-x64-gui) | Linux x64 | 27,8 МБ | нативное окно (нужны `libxkbcommon-x11-0`, `libgl1`, `libegl1`) |
-| [`SiteRestorer-linux-x64-cli`](https://github.com/azxasd69/site-restorer/releases/latest/download/SiteRestorer-linux-x64-cli) | Linux x64 | 12,8 МБ | статический ELF (`musl`, без внешних библиотек) |
+| [`SiteRestorer-linux-x64-cli`](https://github.com/azxasd69/site-restorer/releases/latest/download/SiteRestorer-linux-x64-cli) | Linux x64 | 12,9 МБ | статический ELF (`musl`, без внешних библиотек) |
 | [`SiteRestorer-linux-x64.tar.gz`](https://github.com/azxasd69/site-restorer/releases/latest/download/SiteRestorer-linux-x64.tar.gz) | Linux x64 | 12,7 МБ | оба Linux-бинарника + `install.sh`, `.desktop`, иконка |
 
 К каждому релизу также прикладываются [`SHA256SUMS.txt`](https://github.com/azxasd69/site-restorer/releases/latest/download/SHA256SUMS.txt) и перечень зависимостей [`SBOM-site-restorer.cdx.json`](https://github.com/azxasd69/site-restorer/releases/latest/download/SBOM-site-restorer.cdx.json). Последняя 32-битная сборка для x86 — в архивном релизе [`v3.6.0`](https://github.com/azxasd69/site-restorer/releases/tag/v3.6.0) (причина прекращения описана в [docs/PLATFORMS.md](docs/PLATFORMS.md)).
@@ -253,4 +253,4 @@ site-restorer --cli --site example.com --out ./copy --workers 8
 site-restorer --serve ./copy --port 8080
 ```
 
-Download prebuilt binaries for **Windows x64** (`9.0 MB` GUI / `4.1 MB` CLI) and **Linux x64** (`27.8 MB` GUI / `12.8 MB` static `musl` CLI / `12.7 MB` `.tar.gz`) with `SHA256SUMS.txt` from [GitHub Releases](https://github.com/azxasd69/site-restorer/releases). Only content actually captured by the Internet Archive can be recovered; dynamic backend features (cart, login, search) do not run in a static copy. Use it responsibly for your own websites.
+Download prebuilt binaries for **Windows x64** (`9.0 MB` GUI / `4.1 MB` CLI) and **Linux x64** (`27.8 MB` GUI / `12.9 MB` static `musl` CLI / `12.7 MB` `.tar.gz`) with `SHA256SUMS.txt` from [GitHub Releases](https://github.com/azxasd69/site-restorer/releases). Only content actually captured by the Internet Archive can be recovered; dynamic backend features (cart, login, search) do not run in a static copy. Use it responsibly for your own websites.
