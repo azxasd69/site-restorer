@@ -25,7 +25,7 @@
 
 ## Скачать
 
-Актуальная версия — **[v3.6.8](https://github.com/azxasd69/site-restorer/releases/latest)** (18.12.2026). Постоянные ссылки `releases/latest/download/<имя>` всегда ведут на последний выпуск; полная матрица и требования к платформам описаны в [BUILD.md](BUILD.md) и [docs/PLATFORMS.md](docs/PLATFORMS.md).
+Актуальная версия — **[v3.6.9](https://github.com/azxasd69/site-restorer/releases/latest)** (18.12.2026). Постоянные ссылки `releases/latest/download/<имя>` всегда ведут на последний выпуск; полная матрица и требования к платформам описаны в [BUILD.md](BUILD.md) и [docs/PLATFORMS.md](docs/PLATFORMS.md).
 
 | Файл | Платформа | Размер | Назначение |
 |---|---|---|---|
@@ -159,9 +159,15 @@ site-restorer --version [--verbose]
 
 ### Если адреса отличаются регистром
 
-Страницы `/A` и `/a` могут содержать разные данные. С версии 3.6.8 при совпадении путей без учёта регистра один файл сохраняет обычное имя, другой получает имя вида `__sr_case_<хеш>.html`. Точный путь для каждого адреса указан в `inventory.jsonl`. При просмотре копии используйте переписанные ссылки или встроенный сервер.
+Страницы `/A` и `/a` могут содержать разные данные. С версии 3.6.9 при совпадении путей без учёта регистра один файл сохраняет обычное имя, другой получает имя вида `__sr_case_<хеш>.html`. Точный путь для каждого адреса указан в `inventory.jsonl`. При просмотре копии используйте переписанные ссылки или встроенный сервер.
 
 Если старая версия уже перезаписала страницу, обновление программы само по себе её не вернёт. Сохраните прежнюю копию и повторите восстановление в новой папке.
+
+### Повторный запуск и отмена
+
+Выделите каждому домену свою папку. Начиная с 3.6.9 домен записывается в `data/project-host`. Для перехода со старой версии нужен журнал сборки с тем же доменом. При отказе сохраните прежние данные и укажите новую папку. Если старые данные уже смешаны, выполните восстановление в пустую папку.
+
+До замены копии требуется место одновременно для зеркала, предыдущей и новой версий сайта. Подготовка идёт в `data/publication-v1/`. Не редактируйте его. После прерывания запустите тот же проект для восстановления незавершённой замены. Между переименованиями возможен короткий период недоступности. При ошибке записи CLI возвращает 1, при отмене — 130. Загрузки в `mirror/` остаются для докачки.
 
 ## Ограничения и этика
 
@@ -237,7 +243,7 @@ cargo audit && cargo deny check && cargo machete && typos
 
 **Site Restorer** rebuilds a website from the Internet Archive (Wayback Machine). Written in **Rust** (`egui` desktop UI + CLI + built-in HTTP copy server in a single portable binary, MIT-licensed).
 
-### Key capabilities (v3.6.8)
+### Key capabilities (v3.6.9)
 
 - **Archive inventory:** queries Wayback CDX API (`showNumPages`, parallel `2`-thread paging when `numpages > 1` with `503`/`429` backoff and `504 domain → prefix` fallback), normalises URLs and deduplicates collisions by newest snapshot.
 - **Optimised multithreaded download:** persistent `keep-alive` connection pool (`64` total / `32` per host), short non-200 body draining, `AIMD` (`2s` window) driven by `429`/overload/latency signals without false drops on small files, streaming byte counters, `.part` atomic writes with automatic cleanup, and resumable runs.

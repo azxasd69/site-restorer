@@ -18,7 +18,7 @@ Python (`legacy/python`) и Go (`ports/go`) переведены в архив: 
 | `SiteRestorer-linux-x64-cli` | Linux x64 | 12,9 МБ | статический ELF (`ldd` → not a dynamic executable) |
 | `SiteRestorer-linux-x64.tar.gz` | Linux x64 | 12,7 МБ | оба бинарника + `.desktop`, иконка, `install.sh` |
 
-Размеры сняты с релиза **v3.6.8** (18.12.2026) — все пять ассетов. Имя не содержит версию — ссылки
+Размеры сняты с релиза **v3.6.9** (18.12.2026) — все пять ассетов. Имя не содержит версию — ссылки
 `releases/latest/download/<имя>` постоянны; версию печатает `--version`
 и первая строка журнала окна.
 

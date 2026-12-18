@@ -1,6 +1,6 @@
 [package]
 name = "site-restorer"
-version = "3.6.8"
+version = "3.6.9"
 license = "MIT"
 edition = "2024"
 # Минимальная версия для CLI (Д-61). GUI с eframe 0.37 требует 1.95.

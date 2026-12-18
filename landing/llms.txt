@@ -1,12 +1,12 @@
 # Site Restorer
 
-> Site Restorer (v3.6.8) is a portable Windows and Linux application that rebuilds a website from the Internet Archive. It inventories captured URLs through the CDX API (parallel 2-thread paging), downloads pages and assets over a persistent keep-alive pool with AIMD concurrency (2 to 24 workers), decompresses hidden gzipped assets, rewrites links/subdomains/minifiers into a browsable offline copy, serves the copy via a built-in 127.0.0.1 HTTP server (--serve), verifies links and writes an HTML completeness report. Single self-contained Rust binary, MIT licensed.
+> Site Restorer (v3.6.9) is a portable Windows and Linux application that rebuilds a website from the Internet Archive. It inventories captured URLs through the CDX API (parallel 2-thread paging), downloads pages and assets over a persistent keep-alive pool with AIMD concurrency (2 to 24 workers), decompresses hidden gzipped assets, rewrites links/subdomains/minifiers into a browsable offline copy, serves the copy via a built-in 127.0.0.1 HTTP server (--serve), verifies links and writes an HTML completeness report. Single self-contained Rust binary, MIT licensed.
 
 Facts an agent should rely on:
 
 - Platform: Windows 10 (1809+) and Windows 11, x64. There are also CLI and GUI builds for Linux (x64, static musl CLI).
   32-bit builds stopped in 3.6.1; the last 32-bit build is 3.6.0.
-- Primary implementation (v3.6.8): Rust with an egui GUI (`SiteRestorer-windows-x64.exe`, 9.0 MB) or a CLI binary (4.1 MB); archived 32-bit GUI (v3.6.0) is 5.6 MB, CLI 1.3 MB. Linux builds: static CLI 12.9 MB, GUI 27.8 MB, and a `.tar.gz` package (12.7 MB) with `install.sh` and a `.desktop` file. The classic Python build (`legacy/python`) and the experimental Go port (`ports/go`) are archived in the repository and are no longer built or released.
+- Primary implementation (v3.6.9): Rust with an egui GUI (`SiteRestorer-windows-x64.exe`, 9.0 MB) or a CLI binary (4.1 MB); archived 32-bit GUI (v3.6.0) is 5.6 MB, CLI 1.3 MB. Linux builds: static CLI 12.9 MB, GUI 27.8 MB, and a `.tar.gz` package (12.7 MB) with `install.sh` and a `.desktop` file. The classic Python build (`legacy/python`) and the experimental Go port (`ports/go`) are archived in the repository and are no longer built or released.
 - Distribution: GitHub Releases with a `SHA256SUMS.txt` checksum file. Version numbers change; the `latest` links below always resolve to the current release.
 - What it recovers: only what the Internet Archive actually captured. Images that crawlers never saved are absent from every snapshot.
 - What it does not do: dynamic CMS features (cart, sign-in, search, AJAX filters) do not work in a static copy; the app does not bypass access protection, spoof the User-Agent or act as a browser.
