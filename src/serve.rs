@@ -426,13 +426,17 @@ fn resolve_target(canon_root: &Path, raw_target: &str) -> Option<PathBuf> {
 
     let url = format!("https://local{target}");
     let rel = paths::url_to_local_path(&url);
-    if let Some(found) = check_candidate(canon_root, &rel) {
+    if let Some(found) = check_candidate(canon_root, &paths::case_variant(&rel))
+        .or_else(|| check_candidate(canon_root, &rel))
+    {
         return Some(found);
     }
     if has_query {
         let url_no_q = format!("https://local{raw_path}");
         let rel_no_q = paths::url_to_local_path(&url_no_q);
-        if let Some(found) = check_candidate(canon_root, &rel_no_q) {
+        if let Some(found) = check_candidate(canon_root, &paths::case_variant(&rel_no_q))
+            .or_else(|| check_candidate(canon_root, &rel_no_q))
+        {
             return Some(found);
         }
     }
@@ -530,12 +534,25 @@ mod tests {
         fs::create_dir_all(q_file.parent().unwrap()).unwrap();
         fs::write(&q_file, b"<html>page2</html>").unwrap();
         fs::write(site.join("style.css"), b"body{color:#000}").unwrap();
+        fs::write(site.join("Logo.css"), b"upper").unwrap();
+        fs::write(site.join(paths::case_variant("logo.css")), b"lower").unwrap();
 
         let resolved = resolve_site_dir(&root).expect("resolve site");
         assert_eq!(resolved, site);
 
         let mut srv = CopyServer::start(&resolved, 0).unwrap();
         assert!(srv.url().starts_with("http://127.0.0.1:"));
+        for (target, expected) in [
+            ("Logo.css", "upper"),
+            ("logo.css", "lower"),
+            ("logo.css?v=1", "lower"),
+        ] {
+            let (_, body) = http_get(
+                srv.port(),
+                &format!("GET /{target} HTTP/1.1\r\nHost: localhost\r\n\r\n"),
+            );
+            assert_eq!(body, expected.as_bytes());
+        }
 
         let (h1, b1) = http_get(srv.port(), "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n");
         assert!(h1.starts_with("HTTP/1.1 200 OK"), "{h1}");

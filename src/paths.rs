@@ -95,6 +95,16 @@ pub fn safe_seg(seg: &str) -> String {
     seg
 }
 
+/// Учитываем регистр всего пути, даже если различаются только каталоги.
+pub fn case_variant(rel: &str) -> String {
+    let (dir, name) = rel.split_at(rel.rfind('/').map_or(0, |i| i + 1));
+    let ext = name
+        .rfind('.')
+        .filter(|i| name.len() - i <= 16)
+        .map_or("", |i| &name[i..]);
+    format!("{dir}__sr_case_{}{ext}", fnv_hex(rel))
+}
+
 /// Адрес -> относительный путь с учётом хоста: страницы поддоменов живут в своей папке,
 /// иначе `mail.example.com/index.html` и `example.com/index.html` — один файл (ФТ-131).
 pub fn url_to_local_path_in(url: &str, main_host: &str) -> String {
@@ -123,7 +133,16 @@ pub fn url_to_local_path(url: &str) -> String {
         if segs.is_empty() {
             segs.push("index".to_string());
         }
-        let last = segs.last().cloned().unwrap_or_default();
+        let mut last = segs.last().cloned().unwrap_or_default();
+        // Оставляем место под __q_ и восемь цифр. У сокращённых имён
+        // сохраняем хеш исходного сегмента в конце.
+        if last.len() > 255 - 12 {
+            let mut end = 255 - 12 - 9;
+            while !last.is_char_boundary(end) {
+                end -= 1;
+            }
+            last.replace_range(end..last.len() - 9, "");
+        }
         let rewritten = match last.rfind('.') {
             Some(i) if last.len() - i <= 6 => format!("{}__q_{}{}", &last[..i], hash, &last[i..]),
             _ => format!("{last}__q_{hash}"),
@@ -277,6 +296,15 @@ mod tests {
         // Кириллица (3 байта на символ) по-прежнему укладывается в предел.
         let wide = format!("https://example.com/{}", "я".repeat(120));
         assert!(url_to_local_path(&wide).len() <= 400);
+    }
+
+    #[test]
+    fn query_suffix_fits_wide_segment() {
+        let base = format!("https://example.com/{}", "😀".repeat(65));
+        let a = url_to_local_path(&format!("{base}?id=1"));
+        let b = url_to_local_path(&format!("{base}?id=2"));
+        assert_ne!(a, b);
+        assert!(a.split('/').chain(b.split('/')).all(|s| s.len() <= 255));
     }
 
     #[test]

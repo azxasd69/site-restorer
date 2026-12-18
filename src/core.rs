@@ -465,6 +465,31 @@ struct Queue {
     planned: AtomicUsize,
 }
 
+/// Имена резервируются до запуска рабочих потоков. При докачке
+/// уже занятые пути сохраняют прежний регистр.
+#[derive(Default)]
+struct PathPlan {
+    owners: HashMap<String, String>,
+    variants: HashSet<String>,
+}
+
+impl PathPlan {
+    fn reserve(&mut self, rel: String) -> String {
+        let key = rel.to_lowercase();
+        if !self.variants.is_empty() {
+            let variant = paths::case_variant(&rel);
+            if self.variants.contains(&variant.to_lowercase()) {
+                return variant;
+            }
+        }
+        if self.owners.get(&key).is_some_and(|owner| owner != &rel) {
+            return paths::case_variant(&rel);
+        }
+        self.owners.insert(key, rel.clone());
+        rel
+    }
+}
+
 impl Queue {
     /// `base` — сколько адресов уже было на диске к началу загрузки: они входят
     /// в счётчик `done`, поэтому и в знаменатель прогресса должны входить, иначе
@@ -3365,6 +3390,11 @@ impl Engine {
 
         let mut items: Vec<Item> = by_path.into_values().collect();
         items.sort_by(|a, b| a.url.cmp(&b.url));
+        let mut plan = self.path_plan();
+        for item in &mut items {
+            item.path = plan.reserve(std::mem::take(&mut item.path));
+        }
+        drop(plan);
         // Адреса, у которых снимка нет, повторяются не каждый прогон (ФТ-135).
         if self.retry_missing_days > 0 && self.snapshot == SnapshotMode::Newest && !self.refresh {
             let known = self.load_no_snapshot();
@@ -3578,6 +3608,7 @@ impl Engine {
             return Ok(());
         }
 
+        let mut plan = self.path_plan();
         // Файлы появятся в зеркале: список, снятый при уборке, больше не годится.
         *self.mirror_cache.lock().unwrap() = None;
         let queue = Arc::new(Queue::new(Self::order_interleaved(&todo), already));
@@ -3699,6 +3730,9 @@ impl Engine {
             let queue = Arc::clone(&queue);
             let added_log = Arc::clone(&added_log);
             let host = self.host.clone();
+            for item in &self.items {
+                plan.reserve(item.path.clone());
+            }
             let from = stamp_from_secs(self.watermark);
             let stop = Arc::clone(&stop);
             std::thread::spawn(move || {
@@ -3764,7 +3798,7 @@ impl Engine {
                     let mut added = 0usize;
                     for (url, (ts, orig, mime, len, digest)) in best {
                         let item = Item {
-                            path: paths::url_to_local_path_in(&url, &host),
+                            path: plan.reserve(paths::url_to_local_path_in(&url, &host)),
                             kind: paths::file_type(&url),
                             url,
                             ts,
@@ -4909,6 +4943,19 @@ impl Engine {
             None
         };
         let Some(url) = absolute else {
+            if index.has_variants && !raw.starts_with('/') && !raw.contains(':') {
+                let (local, anchor) = raw.split_once('#').unwrap_or((raw, ""));
+                let key = norm_key(&format!("{src_dir}/{local}"));
+                let rel = paths::url_to_local_path(&format!("https://local/{key}"));
+                if let Some(target) = index.variant(&rel) {
+                    let mut out = rel_from(src_dir, &target);
+                    if !anchor.is_empty() {
+                        out.push('#');
+                        out.push_str(anchor);
+                    }
+                    return out;
+                }
+            }
             return value.to_string();
         };
         // Якорь — часть ссылки: без него переход ведёт на начало страницы
@@ -5697,7 +5744,16 @@ impl Engine {
         let budget_logged = AtomicBool::new(false);
         let started = Instant::now();
         let cancel = self.cancel_token();
-        let slice = &missing[..target_total];
+        let mut plan = self.path_plan();
+        let targets: Vec<_> = missing[..target_total]
+            .iter()
+            .map(|key| {
+                let url = format!("https://{}/{}", self.host, key.trim_start_matches('/'));
+                let rel = plan.reserve(paths::url_to_local_path_in(&url, &self.host));
+                (url, rel)
+            })
+            .collect();
+        let slice = targets.as_slice();
 
         std::thread::scope(|s| {
             for _ in 0..n_threads {
@@ -5733,9 +5789,7 @@ impl Engine {
                         if idx >= target_total {
                             return;
                         }
-                        let key = &slice[idx];
-                        let url = format!("https://{}/{}", this.host, key.trim_start_matches('/'));
-                        let rel = paths::url_to_local_path_in(&url, &this.host);
+                        let (url, rel) = slice[idx].clone();
                         let item = Item {
                             kind: paths::file_type(&url),
                             ts: String::new(),
@@ -5764,7 +5818,32 @@ impl Engine {
                 format!("link rescue: none of {target_total} addresses could be fetched"),
             ));
         }
+        if total_done > 0 {
+            *self.mirror_cache.lock().unwrap() = None;
+        }
         total_done
+    }
+
+    fn path_plan(&self) -> PathPlan {
+        let mut plan = PathPlan::default();
+        if !long_path(&self.mirror).is_dir() {
+            return plan;
+        }
+        for path in self.mirror_list().iter() {
+            if let Ok(rel) = path.strip_prefix(&self.mirror) {
+                let rel = rel.to_string_lossy().replace('\\', "/");
+                if rel
+                    .rsplit('/')
+                    .next()
+                    .is_some_and(|s| s.starts_with("__sr_case_"))
+                {
+                    plan.variants.insert(rel.to_lowercase());
+                } else {
+                    plan.owners.insert(rel.to_lowercase(), rel);
+                }
+            }
+        }
+        plan
     }
 
     /// Тихое получение снимка по адресу: без счётчиков прогресса, только в зеркало.
@@ -6181,6 +6260,7 @@ fn json_field(line: &str, key: &str) -> Option<String> {
 // ---------------------------------------------------------------- index
 /// Индекс файлов копии: точные пути и эвристики для кэша CMS.
 struct Index {
+    has_variants: bool,
     paths: HashMap<String, String>,
     by_name: HashMap<String, String>,
     by_kind: HashMap<(String, String), String>,
@@ -6202,6 +6282,7 @@ impl Index {
         let resize_rx =
             Regex::new(r"(?i)^upload/resize_cache/iblock/([0-9a-z]+)/[^/]+/(.+)$").unwrap();
         let mut index = Self {
+            has_variants: false,
             paths: HashMap::with_capacity(files.len()),
             by_name: HashMap::with_capacity(files.len()),
             by_kind: HashMap::new(),
@@ -6216,6 +6297,10 @@ impl Index {
                 .unwrap_or(path)
                 .to_string_lossy()
                 .replace('\\', "/");
+            index.has_variants |= rel
+                .rsplit('/')
+                .next()
+                .is_some_and(|s| s.starts_with("__sr_case_"));
             index.paths.insert(rel.to_lowercase(), rel.clone());
             let base = rel.rsplit('/').next().unwrap_or(&rel).to_lowercase();
             index.by_name.entry(base).or_insert_with(|| rel.clone());
@@ -6237,8 +6322,19 @@ impl Index {
         index
     }
 
+    fn variant(&self, rel: &str) -> Option<String> {
+        self.paths
+            .get(&paths::case_variant(rel).to_lowercase())
+            .cloned()
+    }
+
     fn resolve(&self, rel: &str) -> Option<String> {
         let trimmed = rel.trim_start_matches('/');
+        if self.has_variants
+            && let Some(path) = self.variant(trimmed)
+        {
+            return Some(path);
+        }
         // Точное совпадение — без аллокации на нижний регистр.
         if let Some(found) = self.paths.get(trimmed) {
             return Some(found.clone());
@@ -8552,10 +8648,16 @@ mod build_tests {
         );
         let engine = build(&root);
         let stats = engine.verify();
+        struct RestoreLanguage(bool);
+        impl Drop for RestoreLanguage {
+            fn drop(&mut self) {
+                crate::tr::set_english(self.0);
+            }
+        }
+        let _restore = RestoreLanguage(crate::tr::is_english());
         crate::tr::set_english(true);
         let path = engine.report(stats).unwrap();
         let html = fs::read_to_string(&path).unwrap();
-        crate::tr::set_english(false);
         assert!(html.contains("<html lang=\"en\""), "язык документа: {html}");
         assert!(html.contains("Coverage"), "подписи на английском");
         assert!(html.contains("By file type"));
@@ -9246,6 +9348,7 @@ mod build_tests {
     /// Д-102: ошибка TLS-сертификата не переводит прогон на открытый http://.
     #[test]
     fn tls_certificate_error_does_not_switch_scheme() {
+        let _lang = LANG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         assert!(!scheme_switch_worthwhile(
             "tls handshake failed: invalid certificate"
         ));
@@ -9254,6 +9357,38 @@ mod build_tests {
             "tcp connect error: connection refused (os error 10061)"
         ));
         assert!(explain_net("invalid certificate: UnknownIssuer").contains("сертификат"));
+    }
+
+    #[test]
+    fn case_variants_survive_build_and_reverse_resume() {
+        let root = workdir("case-variants");
+        let mut plan = PathPlan::default();
+        let upper = plan.reserve("A/index.html".into());
+        let lower = plan.reserve("a/index.html".into());
+        assert_ne!(upper.to_lowercase(), lower.to_lowercase());
+        put(&root, &upper, b"<html>UPPER</html>");
+        put(&root, &lower, b"<html>lower</html>");
+        put(
+            &root,
+            "index.html",
+            br##"<html><a href="/A">1</a><a href="/a#frag">2</a><a href="a">3</a></html>"##,
+        );
+        let engine = build(&root);
+        assert!(read(&root, &upper).contains("UPPER"));
+        assert!(read(&root, &lower).contains("lower"));
+        let page = read(&root, "index.html");
+        assert!(page.contains(&upper), "{page}");
+        let leaf = lower.rsplit('/').next().unwrap();
+        assert!(page.contains(&format!("{leaf}#frag")), "{page}");
+        assert_eq!(page.matches(leaf).count(), 2, "{page}");
+        let mut again = engine.path_plan();
+        assert_eq!(again.reserve("a/index.html".into()), lower);
+        assert_eq!(again.reserve("A/index.html".into()), upper);
+        // При прерванном скачивании вариант может оказаться единственным файлом.
+        fs::remove_file(root.join("mirror").join(&upper)).unwrap();
+        *engine.mirror_cache.lock().unwrap() = None;
+        assert_eq!(engine.path_plan().reserve("a/index.html".into()), lower);
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// ФТ-142/143: текстовый файл больше text_limit копируется как есть без переписывания.
