@@ -51,6 +51,13 @@ libwayland-dev libfontconfig1-dev`.
 
 Профиль релиза: `opt-level = 3`, `lto = "thin"`, `codegen-units = 1`, `debug = "line-tables-only"`, `panic = "abort"`, `strip = "none"` (отладочные символы `.pdb` уходят отдельным артефактом CI).
 Версия тулчейна закреплена в `rust-toolchain.toml` (1.99.1) и используется в CI.
+Проверка минимальной версии Rust 1.88 в CI относится к CLI (`cargo check --no-default-features`). Для GUI зависимости eframe и egui из Cargo.lock требуют как минимум Rust 1.95.
+
+Если Cargo запускает тест, которого уже нет в исходниках, повторите проверку с отдельным каталогом сборки. В PowerShell команда ниже действует только на один запуск и сохраняет старый кэш.
+
+```powershell
+cargo test --locked --no-default-features --target-dir (Join-Path $env:TEMP ([guid]::NewGuid().ToString()))
+```
 
 ### Иконки
 

@@ -80,23 +80,22 @@ git push -u origin main
 
 ---
 
-## Шаг 4. Выпустить релиз с exe
+## Шаг 4. Выпустить релиз для Windows и Linux
 
-CI (`.github/workflows/build.yml`) собирает обе архитектуры и прикрепляет файлы
-к релизу при пуше тега:
+Сверьте версию в Cargo.toml и Cargo.lock, добавьте раздел в CHANGELOG.md и выполните проверки из [регламента выпуска](docs/RELEASE.md). После коммита создайте аннотированный тег из версии пакета. Пример для PowerShell из корня проекта
 
 ```powershell
-git tag v2.4
-git push origin v2.4
+$version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
+git tag -a "v$version" -m "Site Restorer $version"
+if ($LASTEXITCODE -eq 0) { git push --atomic origin main "v$version" }
 ```
 
-Через 3–5 минут на странице **Releases** появятся:
+После успешного завершения сборки тега проверьте семь файлов на странице **Releases**:
 `SiteRestorer-windows-x64.exe` и `SiteRestorer-windows-x64-cli.exe`, сборки для Linux,
 `.tar.gz`, `SHA256SUMS.txt` и SBOM — их и будут скачивать. 32-битных файлов нет
 с 3.6.1 (решение владельца, 12.11.2026): последние лежат в релизе `v3.6.0`.
 
-Если CI не нужен, загрузите exe вручную: **Releases → Draft a new release →**
-тег `v2.4` → прикрепите файлы.
+Сверьте текст релиза с CHANGELOG.md, размеры файлов с лимитами и контрольные суммы с SHA256SUMS.txt.
 
 ---
 

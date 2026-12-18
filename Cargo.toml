@@ -1,9 +1,10 @@
 [package]
 name = "site-restorer"
-version = "3.6.7"
+version = "3.6.8"
 license = "MIT"
 edition = "2024"
-# Минимальная поддерживаемая версия (Д-61). Edition 2024 требует 1.85,
+# Минимальная версия для CLI (Д-61). GUI с eframe 0.37 требует 1.95.
+# Edition 2024 требует 1.85,
 # но код использует let-chains в условиях — они стабилизированы в 1.88.
 rust-version = "1.88"
 description = "Восстановление сайта из веб-архива: нативный GUI + CLI"
