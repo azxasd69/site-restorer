@@ -21,7 +21,7 @@ enum Level {
 
 enum Msg {
     Progress(Box<Progress>),
-    Done(Result<String, String>),
+    Done(Result<Box<crate::core::Outcome>, crate::core::RunError>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -416,18 +416,7 @@ impl App {
         crate::tr::set_english(self.lang == Lang::En);
         self.persist(true);
         std::thread::spawn(move || {
-            let result = engine.run().map(|o| {
-                format!(
-                    "скачано {} из {}, страниц {}, битых {}; снимки {} — {}; отчёт: {}",
-                    o.ok,
-                    o.total,
-                    o.stats.pages,
-                    o.stats.broken,
-                    o.oldest,
-                    o.newest,
-                    crate::core::show_path(&o.report)
-                )
-            });
+            let result = engine.run().map(Box::new);
             let _ = tx.send(Msg::Done(result));
         });
     }
@@ -542,14 +531,14 @@ impl App {
                     self.paused = false;
                     self.paused_flag = None;
                     match result {
-                        Ok(text) => {
-                            self.push_log(text, Level::Ok);
+                        Ok(outcome) => {
+                            self.push_log(outcome.summary(self.lang == Lang::En), Level::Ok);
                             self.overall = 100.0;
                             self.stage = Stage::Done;
                             self.eta = 0;
                             self.status = self.lang.t().built.to_string();
                         }
-                        Err(err) if err == "cancelled" => {
+                        Err(crate::core::RunError::Cancelled) => {
                             self.stage = Stage::Stopped;
                             self.eta = 0;
                             self.status = self.lang.t().stopped.to_string();

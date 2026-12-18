@@ -825,7 +825,7 @@ fn cli(args: &[String]) -> i32 {
             );
             // Машиночитаемый итог: одна строка, чтобы прогон разбирался скриптом.
             println!(
-                "RESULT {{\"ok\":{},\"total\":{},\"files\":{},\"mirror\":{},\"unique\":{},\"pages\":{},\"foreign\":{},\"refs\":{},\"broken\":{},\"fallbacks\":{},\"collisions\":{},\"rescued\":{},\"shared\":{},\"left\":{},\"oldest\":\"{}\",\"newest\":\"{}\",\"site\":\"{}\",\"index_total\":{},\"index_pages\":{},\"index_truncated\":{},\"index_failed\":{},\"added_live\":{},\"added_build\":{},\"report\":\"{}\",\"archive\":\"{}\",\"unreadable\":{},\"archive_requests\":{}}}",
+                "RESULT {{\"ok\":{},\"total\":{},\"files\":{},\"mirror\":{},\"unique\":{},\"pages\":{},\"foreign\":{},\"refs\":{},\"broken\":{},\"fallbacks\":{},\"collisions\":{},\"rescued\":{},\"shared\":{},\"left\":{},\"oldest\":\"{}\",\"newest\":\"{}\",\"site\":\"{}\",\"index_total\":{},\"index_pages\":{},\"index_truncated\":{},\"index_failed\":{},\"added_live\":{},\"added_build\":{},\"report\":\"{}\",\"archive\":\"{}\",\"unreadable\":{},\"archive_requests\":{},\"build_planned\":{},\"build_written\":{},\"build_reused\":{}}}",
                 outcome.ok,
                 outcome.total,
                 outcome.site_files,
@@ -853,10 +853,13 @@ fn cli(args: &[String]) -> i32 {
                 outcome.archive,
                 outcome.unreadable,
                 outcome.archive_requests,
+                outcome.build.planned,
+                outcome.build.written,
+                outcome.build.reused,
             );
             0
         }
-        Err(err) if err == "cancelled" => {
+        Err(crate::core::RunError::Cancelled) => {
             println!(
                 "{}",
                 tr::t(

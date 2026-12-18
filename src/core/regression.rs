@@ -1,3 +1,5 @@
+use super::*;
+
 fn audit_cdx(engine: &mut Engine) -> std::thread::JoinHandle<()> {
     review_archive(
         engine,
@@ -55,6 +57,16 @@ fn publishes_site_report_and_journal_together() {
         assert_eq!(read(&root, "index.html"), body);
         assert!(outcome.report.is_file());
         assert_eq!(
+            outcome.build,
+            BuildSummary {
+                planned: 1,
+                written: 1,
+                reused: 0
+            }
+        );
+        assert!(outcome.summary(true).contains("Report"));
+        assert!(outcome.summary(false).contains("Отчёт"));
+        assert_eq!(
             outcome.site.canonicalize().unwrap(),
             root.join("site").canonicalize().unwrap()
         );
@@ -87,7 +99,7 @@ fn cancel_during_run_keeps_all_published_files() {
     let result = second.run();
     server.join().unwrap();
     let n = fs::read_dir(root.join("site")).unwrap().count();
-    assert!(result.is_err_and(|e| e == "cancelled") && n == 50);
+    assert!(result.is_err_and(|e| e == RunError::Cancelled) && n == 50);
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -99,7 +111,9 @@ fn inventory_failure_aborts_run() {
     engine.build().unwrap();
     fs::create_dir_all(root.join("data/inventory.jsonl")).unwrap();
     let server = audit_cdx(&mut engine);
-    assert!(engine.run().is_err_and(|e| e.contains("inventory.jsonl")));
+    assert!(engine.run().is_err_and(
+        |e| matches!(e,RunError::Inventory(ref message) if message.contains("inventory.jsonl"))
+    ));
     server.join().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
@@ -244,6 +258,86 @@ fn exact_rescue_address_survives_journal_and_rewrite() {
     assert!(
         html.contains("Logo__q_") && html.contains(".PNG#p"),
         "{html}"
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn same_host_reuses_verified_output_and_reports_counts() {
+    let root = workdir("reuse-summary");
+    put(&root, "index.html", b"<html>same</html>");
+    let mut engine = Engine::new("example.org", &root, 1, 0).unwrap();
+    engine.build().unwrap();
+    let server = audit_cdx(&mut engine);
+    let result = engine.run().unwrap();
+    server.join().unwrap();
+    assert_eq!(
+        result.build,
+        BuildSummary {
+            planned: 1,
+            written: 0,
+            reused: 1
+        }
+    );
+    assert_eq!(result.site_files, 1);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn typed_stage_errors_preserve_cancellation() {
+    assert_eq!(
+        Err::<(), _>("cancelled".into()).stage(RunError::Inventory),
+        Err(RunError::Cancelled)
+    );
+    assert_eq!(
+        Err::<(), _>("disk".into()).stage(RunError::Build),
+        Err(RunError::Build("disk".into()))
+    );
+}
+
+#[test]
+#[ignore = "локальная нагрузочная проверка без сети"]
+fn bench_local_pipeline() {
+    let count = std::env::var("SR_BENCH_FILES")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(1000);
+    assert!((1..=100_000).contains(&count));
+    let root = workdir("bench-local");
+    for i in 0..count {
+        let rel = format!("p{}/{}.html", i / 1000, i);
+        put(
+            &root,
+            &rel,
+            format!(r#"<html><a href="/{rel}">page {i}</a></html>"#).as_bytes(),
+        );
+    }
+    let start = Instant::now();
+    let engine = build(&root);
+    let cold = start.elapsed();
+    let start = Instant::now();
+    let stats = engine.verify();
+    let verify = start.elapsed();
+    assert_eq!((stats.pages, stats.refs, stats.broken), (count, count, 0));
+    drop(engine);
+    let mut engine = Engine::new("example.com", &root, 1, 0).unwrap();
+    let publication = publication::Publication::new(&engine);
+    let start = Instant::now();
+    publication.prepare(&engine).unwrap();
+    let prepare = start.elapsed();
+    engine.site_dir = publication.next(0);
+    let start = Instant::now();
+    let summary = engine.build().unwrap();
+    let warm = start.elapsed();
+    assert_eq!(summary.reused, count);
+    assert_eq!(engine.verify().broken, 0);
+    println!(
+        "files={count} cold_ms={} verify_ms={} prepare_ms={} warm_ms={} reused={}",
+        cold.as_millis(),
+        verify.as_millis(),
+        prepare.as_millis(),
+        warm.as_millis(),
+        summary.reused
     );
     fs::remove_dir_all(root).unwrap();
 }
